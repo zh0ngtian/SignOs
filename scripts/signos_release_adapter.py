@@ -60,10 +60,12 @@ class Adapter:
     def cmd(self,args,allow_missing=False):
         p=subprocess.run([str(a) for a in args],cwd=self.root,text=True,capture_output=True,
                          env={**os.environ,'GIT_TERMINAL_PROMPT':'0'})
-        with self.log.open('a') as f:f.write(p.stdout);f.write(p.stderr)
+        # Download failures can include expiring signed CDN query parameters.
+        stderr = re.sub(r'(https://[^?\s"]+)\?[^\s"]+', r'\1?[redacted]', p.stderr)
+        with self.log.open('a') as f:f.write(p.stdout);f.write(stderr)
         if p.returncode:
             if allow_missing and 'HTTP 404' in p.stderr:return None
-            raise RuntimeError(f'{Path(str(args[0])).name} exited {p.returncode}: {p.stderr[-3000:]}')
+            raise RuntimeError(f'{Path(str(args[0])).name} exited {p.returncode}: {stderr[-3000:]}')
         return p.stdout.strip()
 
     def gh(self,args,missing=False):
@@ -226,15 +228,22 @@ class Adapter:
         return {'done':True,'result':result}
 
     def download_verified_release(self,target):
-        # Called only after REST assets and the exact tag are verified.
-        # GitHub's CLI lookup can briefly lag a newly published REST release.
-        for attempt in range(3):
-            try:
-                self.cmd(['gh','release','download',self.tag(),'-R',self.repository,'-D',str(target),'--clobber'])
-                return
-            except RuntimeError as error:
-                if 'release not found' not in str(error) or attempt==2:raise
-                time.sleep(attempt+1)
+        # Retry individual reads only. Never replay a release creation or asset upload.
+        for name in ('build-metadata.json', 'SHA256SUMS', 'SignOs.ipa'):
+            for attempt in range(5):
+                try:
+                    self.cmd(['gh', 'release', 'download', self.tag(), '-R', self.repository,
+                              '-D', str(target), '--pattern', name, '--clobber'])
+                    break
+                except RuntimeError as error:
+                    transient = re.search(
+                        r'EOF|connection reset by peer|TLS handshake timeout|i/o timeout|HTTP 50[234]',
+                        str(error), re.IGNORECASE)
+                    if not transient and not ('release not found' in str(error) and attempt < 2):
+                        raise
+                    if attempt == 4:
+                        raise
+                    time.sleep(2 ** attempt)
 
     def run_github(self):
         tag=self.tag();sha=self.frozen()['sha']
