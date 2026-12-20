@@ -19,7 +19,12 @@ mkdir -p "$BUILD_OUTPUT"
 BUILD_OUTPUT=$(cd "$BUILD_OUTPUT" && pwd)
 cd "$REPO_ROOT"
 
-xcodebuild \
+PACKAGE_FLAGS=()
+if [[ -n ${SIGNOS_PACKAGE_CACHE:-} ]]; then
+  PACKAGE_FLAGS=(-clonedSourcePackagesDirPath "$SIGNOS_PACKAGE_CACHE")
+fi
+
+xcodebuild ${PACKAGE_FLAGS[@]+"${PACKAGE_FLAGS[@]}"} \
   -project Feather.xcodeproj \
   -scheme Feather \
   -configuration Release \

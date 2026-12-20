@@ -167,7 +167,7 @@ class ChineseReleaseNotesTests(unittest.TestCase):
 
     def test_ota_publisher_receives_the_same_chinese_changelog(self):
         a = self.adapter([CHANGE]); self.freeze(a)
-        a.ci_package = lambda: (self.artifacts, {"sha256": "e" * 64})
+        a.local_package = lambda: (self.artifacts, {"sha256": "e" * 64})
         a.run_ota()
         publications = [c for c in self.commands if "--notes" in c]
         self.assertEqual(len(publications), 2)
@@ -194,7 +194,7 @@ class ChineseReleaseNotesTests(unittest.TestCase):
         release = {"draft": False, "assets": assets, "body": "SignOs 1.1.14 (build 36).",
                    "html_url": "https://example.invalid/release"}
         a.api = lambda *args, **kwargs: release
-        a.runs = lambda _: [{"status": "completed", "conclusion": "success", "id": 1}]
+        a.verify_remote_tag = lambda: None
         state = [{k: v.get(k) for k in ("id", "name", "size", "updated_at", "digest")} for v in assets]
         (self.artifacts / "github-verified.json").write_text(json.dumps({"assets": state,
             "commit": "b" * 40, "result": {"url": release["html_url"]}}))
@@ -250,7 +250,7 @@ class ChineseReleaseNotesTests(unittest.TestCase):
         release = {"draft": False, "assets": assets, "body": changelog(record),
                    "html_url": "https://example.invalid/release"}
         a.api = lambda *args, **kwargs: release
-        a.runs = lambda _: [{"status": "completed", "conclusion": "success", "id": 1}]
+        a.verify_remote_tag = lambda: None
         state = [{k: v.get(k) for k in ("id", "name", "size", "updated_at", "digest")} for v in assets]
         result = {"url": release["html_url"]}
         (self.artifacts / "github-verified.json").write_text(json.dumps({"assets": state,
@@ -261,7 +261,7 @@ class ChineseReleaseNotesTests(unittest.TestCase):
     def test_resuming_a_stage_with_wrong_notes_cannot_activate_it(self):
         from types import SimpleNamespace
         a = self.adapter([CHANGE]); self.freeze(a)
-        a.ci_package = lambda: (self.artifacts, {"sha256": "e" * 64})
+        a.local_package = lambda: (self.artifacts, {"sha256": "e" * 64})
         output = Path(a.config["outputRoot"]) / "1.1.14"; output.mkdir(parents=True)
         (output / "signed.ipa").write_bytes(b"ipa")
         receipt = {"version": "1.1.14", "buildNumber": "36",

@@ -55,42 +55,47 @@ class AdapterRecoveryTests(unittest.TestCase):
         (root/'.release-batch.json').write_text(json.dumps(manifest))
         (root/'.release-notes.json').write_text(json.dumps(notes))
         return a
-    def test_existing_successful_ci_does_not_start_a_second_build(self):
+    def test_local_build_requires_frozen_checkout(self):
         with tempfile.TemporaryDirectory() as directory:
-            a=self.adapter(Path(directory));commands=[]
-            a.cmd=lambda args:commands.append(args) or ('a'*40 if args[:2]==['git','rev-parse'] else '')
-            a.runs=lambda branch:[{'id':10,'status':'completed','conclusion':'success','run_attempt':1}]
-            a.wait_run=lambda *args:None;a.check_build=lambda:{'done':True}
-            with patch('signos_release_adapter.find_artifact',return_value={'run_id':10,'artifact_id':20}):a.run_build()
-            self.assertFalse(any('push' in c or 'rerun' in c for c in commands))
-    def test_ci_failure_reruns_same_run_once(self):
+            a = self.adapter(Path(directory))
+            a.cmd = lambda args: 'b' * 40
+            with self.assertRaisesRegex(ValueError, 'clean frozen'):
+                a.run_build()
+
+    def test_local_build_reuses_verified_package_and_checks_main(self):
         with tempfile.TemporaryDirectory() as directory:
-            a=self.adapter(Path(directory));commands=[]
-            a.cmd=lambda args:commands.append(args) or ('a'*40 if args[:2]==['git','rev-parse'] else '')
-            a.runs=lambda branch:[{'id':10,'status':'completed','conclusion':'failure','run_attempt':1}]
-            attempts=[];a.wait_run=lambda *args:attempts.append(args);a.check_build=lambda:{'done':True}
-            with patch('signos_release_adapter.find_artifact',side_effect=ValueError('No retained IPA')):a.run_build()
-            self.assertEqual([c for c in commands if 'rerun' in c],[['gh','run','rerun','10','-R','owner/repo']])
-            self.assertEqual(attempts,[('main',2)])
-    def test_ci_artifact_download_uses_fresh_verified_attempt_directory(self):
+            a = self.adapter(Path(directory))
+            self.assertFalse(a.check_build()['done'])
+            (a.artifacts / 'local-release').mkdir()
+            a.local_package = lambda: (a.root, {'sha256': 'digest'})
+            a.cmd = lambda args: 'b' * 40
+            self.assertFalse(a.check_build()['done'])
+            a.cmd = lambda args: 'a' * 40
+            self.assertEqual(a.check_build()['result'], {'source': 'local', 'sha256': 'digest'})
+
+    def test_remote_annotated_tag_requires_expected_commit(self):
         with tempfile.TemporaryDirectory() as directory:
-            root=Path(directory);a=self.adapter(root);a.repository='owner/repo';a.artifacts=root/'artifacts';a.artifacts.mkdir()
-            a.data['frozen'].update({'manifestSha256':'c'*64});commands=[]
-            def cmd(args):
-                commands.append(args)
-                target=Path(args[args.index('-D')+1]);target.mkdir(parents=True,exist_ok=True)
-                (target/'SignOs.ipa').write_bytes(b'ipa')
-                (target/'build-metadata.json').write_text(json.dumps({'buildNumber':'23','batchId':a.data['id'],'batchManifestSha256':'c'*64}))
-                (target/'release-batch.json').write_bytes((a.root/'.release-batch.json').read_bytes())
-                (target/'release-notes.json').write_bytes((a.root/'.release-notes.json').read_bytes())
-            a.cmd=cmd
-            with patch('signos_release_adapter.find_artifact',return_value={'run_id':10}),patch('signos_release_adapter.prepare_release'):
-                first,_=a.ci_package();second,_=a.ci_package()
-            downloads=[command for command in commands if command[:3]==['gh','run','download']]
-            self.assertEqual(len(downloads),1)
-            self.assertNotIn('--clobber',downloads[0])
-            self.assertEqual(first.resolve(),second.resolve())
-            self.assertTrue((a.artifacts/'ci-current.json').exists())
+            a = self.adapter(Path(directory))
+            a.cmd = lambda args: 'bad refs/tags/v1.1.1'
+            with self.assertRaisesRegex(ValueError, 'Remote release tag'):
+                a.verify_remote_tag()
+            a.cmd = lambda args: 'bad refs/tags/v1.1.1\n' + 'a'*40 + ' refs/tags/v1.1.1^{}'
+            a.verify_remote_tag()
+
+    def test_publish_verified_files_without_actions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = self.adapter(Path(directory))
+            commands = []
+            a.cmd = lambda args: commands.append(args) or ''
+            a.verify_remote_tag = lambda: None
+            a.api = lambda *args, **kw: None
+            a.local_package = lambda: (a.root, {})
+            a.run_github()
+            self.assertEqual(commands[-1][:4], ['gh', 'release', 'create', 'v1.1.1'])
+            self.assertIn('--verify-tag', commands[-1])
+            self.assertEqual([Path(f).name for f in commands[-1][-3:]], ['SignOs.ipa','build-metadata.json','SHA256SUMS'])
+            self.assertFalse(any(c[:2] == ['gh', 'run'] for c in commands))
+
     def test_published_tag_is_never_moved(self):
         with tempfile.TemporaryDirectory() as directory:
             a=self.adapter(Path(directory));commands=[]
@@ -108,7 +113,7 @@ class AdapterRecoveryTests(unittest.TestCase):
             (target/'SHA256SUMS').write_text('tampered');(target/'SignOs.ipa').write_bytes(b'ipa');(target/'build-metadata.json').write_bytes(b'{}')
             ci=root/'ci';ci.mkdir();(ci/'SignOs.ipa').write_bytes(b'ipa');(ci/'build-metadata.json').write_bytes(b'{}');(ci/'release-batch.json').write_bytes((a.root/'.release-batch.json').read_bytes());(ci/'release-notes.json').write_bytes((a.root/'.release-notes.json').read_bytes())
             a.api=lambda *args,**kw:{'draft':False,'body':changelog(a.release_notes()),'html_url':'https://example.invalid/release','assets':[{'name':n} for n in ['SignOs.ipa','build-metadata.json','SHA256SUMS']]}
-            a.runs=lambda branch:[{'id':1,'status':'completed','conclusion':'success'}];a.cmd=lambda args:'';a.ci_package=lambda:(ci,{'sha256':'test'})
+            a.verify_remote_tag = lambda: None;a.cmd=lambda args:'';a.local_package=lambda:(ci,{'sha256':'test'})
             with patch('signos_release_adapter.prepare_release'):
                 with self.assertRaisesRegex(ValueError,'checksums mismatch'):a.check_github()
     def test_version_format(self):
@@ -154,7 +159,7 @@ class AdapterRecoveryTests(unittest.TestCase):
             ipa=b'ipa';metadata=b'{}';digest=hashlib.sha256(ipa).hexdigest()
             (ci/'SignOs.ipa').write_bytes(ipa);(ci/'build-metadata.json').write_bytes(metadata);(ci/'release-batch.json').write_bytes((a.root/'.release-batch.json').read_bytes());(ci/'release-notes.json').write_bytes((a.root/'.release-notes.json').read_bytes())
             a.api=lambda *args,**kw:{'draft':False,'body':changelog(a.release_notes()),'html_url':'https://example.invalid/release','assets':[{'name':n} for n in ['SignOs.ipa','build-metadata.json','SHA256SUMS']]}
-            a.runs=lambda branch:[{'id':1,'status':'completed','conclusion':'success'}];a.ci_package=lambda:(ci,{'sha256':digest})
+            a.verify_remote_tag = lambda: None;a.local_package=lambda:(ci,{'sha256':digest})
             def cmd(args):
                 commands.append(args)
                 if len(commands)==1:raise RuntimeError('gh exited 1: release not found')
@@ -172,7 +177,7 @@ class AdapterRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             a=self.adapter(Path(directory));commands=[]
             a.api=lambda *args,**kw:{'draft':False,'body':changelog(a.release_notes()),'assets':[{'name':n} for n in ['SignOs.ipa','build-metadata.json','SHA256SUMS']]}
-            a.runs=lambda branch:[{'id':1,'status':'completed','conclusion':'success'}]
+            a.verify_remote_tag = lambda: None
             def cmd(args):
                 commands.append(args);raise RuntimeError('gh exited 1: release not found')
             a.cmd=cmd
@@ -184,7 +189,7 @@ class AdapterRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             a=self.adapter(Path(directory));commands=[]
             a.api=lambda *args,**kw:{'draft':False,'body':changelog(a.release_notes()),'assets':[{'name':n} for n in ['SignOs.ipa','build-metadata.json','SHA256SUMS']]}
-            a.runs=lambda branch:[{'id':1,'status':'completed','conclusion':'success'}]
+            a.verify_remote_tag = lambda: None
             def cmd(args):
                 commands.append(args);raise RuntimeError('gh exited 1: HTTP 401 Bad credentials')
             a.cmd=cmd
