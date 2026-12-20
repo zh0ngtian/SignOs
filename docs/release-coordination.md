@@ -77,7 +77,7 @@ GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正�
 | --- | --- |
 | prepare | 根据项目版本、现有 Release、OTA 和已暂存版本保留一次版本 / 构建号分配；完成合并后的回归和 `make iphoneos`，核对包身份、版本与构建输入稳定性 |
 | freeze | 协调器写入去除私有信息的 `.release-batch.json`，创建最终提交并记录完整 SHA、清单散列、任务祖先关系、版本和目标；清单不嵌入自身提交的哈希 |
-| build | 核对干净的冻结工作树，运行本机无签名 Release 构建。验证版本、身份、批次与中文日志，保留 local-release 目录和 SHA-256，再推进 main |
+| build | 核对干净的冻结工作树，运行本机无签名 Release 构建。验证版本、身份、批次与中文日志，排除 __MACOSX 元数据并执行 OTA --plan 预检，保留 local-release 目录和 SHA-256，再推进 main |
 | github | 核对不可移动的远端标签，用本机 gh 发布，下载回验同一份 IPA、元数据和原始 SHA256SUMS |
 | ota | 对同一本机 IPA 先执行 `--plan`，保留签名输入来源，复用私有配置与兼容基线，完整 HTTPS GET 和独立验签 |
 | verify | 共同凭证关联冻结 SHA、本机元数据、Release、签名前后散列和固定入口，全部通过才完成 |

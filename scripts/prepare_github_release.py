@@ -29,6 +29,8 @@ def prepare_release(output: Path, tag: str, commit: str) -> None:
     with zipfile.ZipFile(ipa) as archive:
         if archive.testzip() is not None:
             raise ValueError("Corrupt IPA archive")
+        if any(name.startswith('__MACOSX/') for name in archive.namelist()):
+            raise ValueError('Unexpected __MACOSX metadata in release IPA')
         info = plistlib.loads(archive.read("Payload/SignOs.app/Info.plist"))
         for name in ("server.crt", "server.pem", "commonName.txt", "embedded.mobileprovision"):
             if f"Payload/SignOs.app/{name}" in archive.namelist():

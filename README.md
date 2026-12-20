@@ -345,7 +345,7 @@ python3 scripts/test_download_manager_simulator.py <SIMULATOR_UDID>
 1. 协调器整合参与提交，递增版本与构建号，运行回归和 `make iphoneos`。此预检包保留在本机。
 2. 冻结后核对提交、批次清单与中文日志，设置 `RELEASE_TAG=vX.Y.Z` 并执行
    `bash scripts/check_ios_build.sh <独立输出目录> --package-ipa`。使用独立 DerivedData，只共享 Swift 包缓存。
-   校验 IPA 身份、版本、构建号、大小、散列及私有资源排除规则。
+   校验 IPA 身份、版本、构建号、大小、散列及私有资源排除规则。排除 `__MACOSX` 元数据，并在推送前执行 OTA `--plan`。
 3. 将冻结提交推至 `main`，验证标签指向同一提交。协调器通过本机已授权的 `gh release create --verify-tag`
    上传未分发签名的 `SignOs.ipa`、`build-metadata.json`、`SHA256SUMS`，下载回验原始附件和中文日志。
    已发布标签不可移动，不覆盖已有附件。普通 CI 产物不参与发布。

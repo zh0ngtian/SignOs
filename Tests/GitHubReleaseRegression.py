@@ -78,6 +78,15 @@ class GitHubReleaseRegression(unittest.TestCase):
         self.assertIn("安装前需要使用签名工具签名", notes)
         self.assertIn(self.commit, notes)
 
+    def test_rejects_macos_metadata_even_when_digest_matches(self):
+        ipa = self.output / 'SignOs.ipa'
+        with zipfile.ZipFile(ipa, 'a') as archive:
+            archive.writestr('__MACOSX/Payload/SignOs.app/._Info.plist', b'fixture')
+        self.metadata.update(size=ipa.stat().st_size, sha256=hashlib.sha256(ipa.read_bytes()).hexdigest())
+        self.write_metadata()
+        with self.assertRaisesRegex(ValueError, '__MACOSX'):
+            self.prepare()
+
     def test_rejects_invalid_or_mismatched_tags(self):
         for tag in ("1.0.11", "v1.0.11-beta", "v01.0.11", "v1.0.12"):
             with self.subTest(tag=tag), self.assertRaises(ValueError):

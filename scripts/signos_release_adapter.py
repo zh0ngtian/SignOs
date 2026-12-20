@@ -188,7 +188,7 @@ class Adapter:
                 raise ValueError('Frozen checkout changed during build')
             prepare_release(temp, self.tag(), sha)
             temp.rename(target)
-        self.local_package()
+        self.plan_ota('ota-preflight.json')
         self.cmd(['git', 'push', 'origin', sha + ':refs/heads/main'])
         return {'done': True}
 
@@ -305,12 +305,17 @@ class Adapter:
         receipt=self.ota_receipt()
         return {'done':receipt is not None,'result':receipt or {}}
 
-    def run_ota(self):
+    def plan_ota(self, filename):
         notes=changelog(self.release_notes())
         target,meta=self.local_package()
         args=['python3',self.options['ota_publisher'],'--config',str(self.private),'--ipa',str(target/'SignOs.ipa'),
               '--version',self.frozen()['version'],'--build-number',self.frozen()['buildNumber'],'--notes',notes]
-        plan=self.cmd([*args,'--plan']);atomic(self.artifacts/'ota-plan.json',json.loads(plan))
+        plan=self.cmd([*args,'--plan'])
+        atomic(self.artifacts / filename, json.loads(plan))
+        return args, meta
+
+    def run_ota(self):
+        args, meta = self.plan_ota('ota-plan.json')
         output=Path(self.config['outputRoot'])/self.frozen()['version']
         intent=self.artifacts/'ota-input.json'
         expected={'sourceCommit':self.frozen()['sha'],'unsignedIpaSha256':meta['sha256'],'version':self.frozen()['version'],'buildNumber':self.frozen()['buildNumber']}
