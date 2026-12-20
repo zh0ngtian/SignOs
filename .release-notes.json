@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "batchId": "5ceb271d-2604-458c-9b82-e7de502930cf",
+  "batchId": "76226ddd-cc60-4de6-b2f3-3127f75617b6",
   "language": "zh-Hans",
-  "version": "1.1.24",
-  "buildNumber": "46",
+  "version": "1.1.25",
+  "buildNumber": "47",
   "tasks": [
     {
       "id": "signos-spacing-ci-20261220",
@@ -11,6 +11,13 @@
       "changes": [
         "修复应用页「全部」「可更新」「待安装」列表为空时提示卡片上方留白过大的问题，统一卡片上下间距。",
         "调整构建流程，普通提交可独立完成安装包校验，正式发布仍严格核对冻结批次。"
+      ]
+    },
+    {
+      "id": "signos-local-release-1220",
+      "sha": "41f23db6f4a6d72b62ae81c3e38e7a6e4178f32b",
+      "changes": [
+        "正式安装包改由本机构建和校验，GitHub Release 与 OTA 使用同一份构建产物，避免因云端构建机器不足而延迟发布。"
       ]
     }
   ]
