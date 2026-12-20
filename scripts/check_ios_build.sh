@@ -76,8 +76,11 @@ metadata = {
     'sha256': hashlib.sha256(ipa.read_bytes()).hexdigest(),
 }
 manifest = Path('.release-batch.json')
-if manifest.exists():
-    batch = json.loads(subprocess.check_output(['python3', 'scripts/check_release_batch.py', metadata['commit']], text=True))
+check = ['python3', 'scripts/check_release_batch.py', metadata['commit']]
+if not os.environ.get('RELEASE_TAG'):
+    check.append('--main-build')
+batch = json.loads(subprocess.check_output(check, text=True))
+if batch:
     metadata.update(batch)
     (output / 'release-batch.json').write_bytes(manifest.read_bytes())
     (output / 'release-notes.json').write_bytes(Path('.release-notes.json').read_bytes())
