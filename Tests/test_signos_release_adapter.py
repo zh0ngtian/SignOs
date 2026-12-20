@@ -23,6 +23,7 @@ class FrozenManifestTests(unittest.TestCase):
             root=Path(temporary);git(root,'init','-b','main');git(root,'config','user.name','Test');git(root,'config','user.email','test@example.invalid')
             (root/'Feather.xcodeproj').mkdir();(root/'Feather.xcodeproj/project.pbxproj').write_text('CURRENT_PROJECT_VERSION = 23;')
             (root/'Feather.xcconfig').write_text('FEATHER_PROJECT_VERSION=1.1.1\n');git(root,'add','.');git(root,'commit','-m','task');task=git(root,'rev-parse','HEAD')
+            self.assertEqual(check_release_batch.validate(root, task, main_build=True), {})
             data={'schemaVersion':1,'batchId':'11111111-1111-1111-1111-111111111111','project':'signos-production','scope':'test','target':'com.signos.app','environment':'production',
                   'tasks':[{'id':'task','sha':task,'validation':{'checks':[{'name':'unit','status':'passed'}]}}],
                   'prepared':{'version':'1.1.1','buildNumber':'23'}}
@@ -31,9 +32,13 @@ class FrozenManifestTests(unittest.TestCase):
             (root/'.release-notes.json').write_text(json.dumps(notes))
             manifest=root/'.release-batch.json';manifest.write_text(json.dumps(data));git(root,'add','.');git(root,'commit','-m','freeze');frozen=git(root,'rev-parse','HEAD')
             result=check_release_batch.validate(root,frozen);self.assertEqual(result['batchId'],data['batchId'])
+            self.assertEqual(check_release_batch.validate(root, frozen, main_build=True), result)
             (root/'README.md').write_text('later docs');git(root,'add','.');git(root,'commit','-m','later')
+            self.assertEqual(check_release_batch.validate(root, git(root,'rev-parse','HEAD'), main_build=True), {})
             with self.assertRaisesRegex(ValueError,'exact commit'):check_release_batch.validate(root,git(root,'rev-parse','HEAD'))
             git(root,'checkout',frozen);data['tasks'][0]['sha']='f'*40;manifest.write_text(json.dumps(data));git(root,'add','.');git(root,'commit','-m','invalid participant')
+            with self.assertRaisesRegex(ValueError, 'not included'):
+                check_release_batch.validate(root, git(root,'rev-parse','HEAD'), main_build=True)
             with self.assertRaisesRegex(ValueError,'not included'):check_release_batch.validate(root,git(root,'rev-parse','HEAD'))
 
 

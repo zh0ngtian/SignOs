@@ -93,9 +93,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check frozen release batch
+      - name: Validate release batch on freeze commits
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        run: python3 scripts/check_release_batch.py "$GITHUB_SHA"
+        run: python3 scripts/check_release_batch.py "$GITHUB_SHA" --main-build
 
       - name: Check Xcode and iOS SDK
         run: |
