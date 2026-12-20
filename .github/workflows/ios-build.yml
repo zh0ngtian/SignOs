@@ -3,9 +3,8 @@ name: iOS Build Check
 on:
   push:
     branches: [main]
-    tags: ['v*']
     # Client source, dependencies, regressions, and build inputs only.
-    # Tag pushes and workflow_dispatch remain explicit build/release entry points.
+    # The local release coordinator owns frozen builds and tags.
     paths:
       - 'Feather/**'
       - 'Feather.xcodeproj/**'
@@ -79,7 +78,7 @@ concurrency:
 jobs:
   build:
     name: iOS Release build
-    if: github.event_name != 'push' || !startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name != 'push' || !startsWith(github.event.head_commit.message, 'Freeze release batch ')
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -139,53 +138,3 @@ jobs:
             ${{ runner.temp }}/signos-ios-build/Build.xcresult
           if-no-files-found: ignore
           retention-days: 7
-
-  release:
-    name: Publish GitHub Release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - name: Checkout release tooling
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check frozen release batch
-        run: python3 scripts/check_release_batch.py "$GITHUB_SHA"
-
-      - name: Find verified main build artifact
-        id: artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/find_release_artifact.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
-
-      - name: Download verified IPA
-        uses: actions/download-artifact@v4
-        with:
-          artifact-ids: ${{ steps.artifact.outputs.artifact_id }}
-          run-id: ${{ steps.artifact.outputs.run_id }}
-          github-token: ${{ github.token }}
-          merge-multiple: true
-          path: release
-
-      - name: Verify release assets and prepare notes
-        env:
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: python3 scripts/prepare_github_release.py release "$RELEASE_TAG" "$GITHUB_SHA"
-
-      - name: Publish IPA and checksums
-        uses: softprops/action-gh-release@v2
-        with:
-          name: SignOs ${{ github.ref_name }}
-          body_path: release/release-notes.md
-          generate_release_notes: false
-          fail_on_unmatched_files: true
-          files: |
-            release/SignOs.ipa
-            release/build-metadata.json
-            release/SHA256SUMS

@@ -16,7 +16,7 @@ import urllib.request
 import zipfile
 import uuid
 
-from find_release_artifact import find_artifact
+from check_release_batch import validate as validate_batch
 from prepare_github_release import prepare_release
 from release_notes import task_notes, make_notes, load_notes, changelog, verify_log
 
@@ -144,94 +144,65 @@ class Adapter:
             atomic(marker,{'fingerprint':before,'passed':True})
         return {'done':True,'result':{**prepared,'localValidation':'passed','inputFingerprint':before}}
 
-    def runs(self,branch):
-        from urllib.parse import urlencode
-        query=urlencode({'head_sha':self.frozen()['sha'],'branch':branch,'per_page':100})
-        runs=self.api(f'repos/{self.repository}/actions/workflows/ios-build.yml/runs?{query}')['workflow_runs']
-        return sorted([r for r in runs if r['head_sha']==self.frozen()['sha'] and r['head_branch']==branch and r['event'] in ('push','workflow_dispatch')],key=lambda r:r['id'],reverse=True)
-
-    def wait_run(self,branch,min_attempt=0):
-        deadline=time.monotonic()+3000
-        while time.monotonic()<deadline:
-            runs=self.runs(branch)
-            if runs:
-                run=runs[0]
-                if run['run_attempt']<min_attempt:
-                    time.sleep(5);continue
-                self.progress('build' if branch=='main' else 'github',runId=run['id'],status=run['status'],attempt=run['run_attempt'])
-                if run['status']=='completed':
-                    if run['conclusion']!='success':raise RuntimeError(f'CI run {run["id"]} completed with {run["conclusion"]}; retain batch and resume after repair')
-                    return run
-            time.sleep(15)
-        raise RuntimeError('Timed out waiting for exact-commit CI; resume will inspect the existing run')
-
-    def ci_package(self):
+    def local_package(self):
+        target = self.artifacts / 'local-release'
+        frozen = self.frozen()
         self.release_notes()
-        def validate(target):
-            prepare_release(target,self.tag(),self.frozen()['sha'])
-            self.release_notes()
-            if (target/'release-notes.json').read_bytes()!=(self.root/'.release-notes.json').read_bytes():
-                raise ValueError('CI artifact Chinese notes differ from the frozen file')
-            meta=json.loads((target/'build-metadata.json').read_text())
-            if meta['buildNumber']!=self.frozen()['buildNumber']:raise ValueError('Frozen build number differs from CI artifact')
-            if meta.get('batchId')!=self.data['id'] or meta.get('batchManifestSha256')!=self.frozen()['manifestSha256']:
-                raise ValueError('CI artifact does not belong to this frozen batch')
-            return meta
-
-        pointer=self.artifacts/'ci-current.json'
-        if pointer.exists():
-            try:
-                target=Path(json.loads(pointer.read_text())['path']).resolve()
-                target.relative_to(self.artifacts.resolve())
-                return target,validate(target)
-            except (KeyError,ValueError,OSError,json.JSONDecodeError,zipfile.BadZipFile):
-                pass
-
-        artifact=find_artifact(self.repository,self.frozen()['sha'])
-        target=self.artifacts/'ci-downloads'/f"{artifact['run_id']}-{uuid.uuid4().hex}"
-        target.mkdir(parents=True,exist_ok=False,mode=0o700)
-        self.cmd(['gh','run','download',str(artifact['run_id']),'-R',self.repository,'-n','SignOs-ci-'+self.frozen()['sha'],'-D',str(target)])
-        meta=validate(target)
-        atomic(pointer,{'path':str(target),'runId':artifact['run_id'],'sha':self.frozen()['sha'],
-                        'manifestSha256':self.frozen()['manifestSha256']})
-        return target,meta
+        prepare_release(target, self.tag(), frozen['sha'])
+        meta = json.loads((target / 'build-metadata.json').read_text())
+        if (meta['batchId'] != self.data['id'] or meta['batchManifestSha256'] != frozen['manifestSha256']
+                or meta['buildNumber'] != frozen['buildNumber']
+                or (target / 'release-notes.json').read_bytes() != (self.root / '.release-notes.json').read_bytes()):
+            raise ValueError('Local release package differs from frozen batch')
+        prior = self.data.get('results', {}).get('build')
+        if prior and prior['sha256'] != meta['sha256']:
+            raise ValueError('IPA changed after local verification')
+        return target, meta
 
     def check_build(self):
-        successful=[r for r in self.runs('main') if r['status']=='completed' and r['conclusion']=='success']
-        if not successful:return {'done':False}
-        try:target,metadata=self.ci_package()
-        except ValueError as e:
-            if 'No retained IPA' in str(e):return {'done':False}
-            raise
-        return {'done':True,'result':{'runId':successful[0]['id'],'commit':metadata['commit'],'sha256':metadata['sha256'],
-                                     'version':metadata['version'],'buildNumber':metadata['buildNumber']}}
+        if not (self.artifacts / 'local-release').exists():
+            return {'done': False}
+        _, meta = self.local_package()
+        self.cmd(['git', 'fetch', 'origin', 'main'])
+        if self.cmd(['git', 'merge-base', 'origin/main', self.frozen()['sha']]) != self.frozen()['sha']:
+            return {'done': False}
+        return {'done': True, 'result': {'source': 'local', **meta}}
 
     def run_build(self):
+        sha = self.frozen()['sha']
+        if self.cmd(['git', 'rev-parse', 'HEAD']) != sha or self.cmd(['git', 'status', '--porcelain']):
+            raise ValueError('Expected clean frozen checkout')
+        if validate_batch(self.root, sha)['batchManifestSha256'] != self.frozen()['manifestSha256']:
+            raise ValueError('Unexpected frozen manifest')
         self.release_notes()
-        sha=self.frozen()['sha']
-        self.cmd(['git','fetch','origin','main'])
-        remote=self.cmd(['git','rev-parse','origin/main'])
-        if remote!=sha:
-            is_ancestor=subprocess.run(['git','merge-base','--is-ancestor',sha,'origin/main'],cwd=self.root,capture_output=True).returncode==0
-            if not is_ancestor:self.cmd(['git','push','origin',sha+':refs/heads/main'])
-        runs=self.runs('main')
-        minimum=0
-        if runs and runs[0]['status']=='completed':
-            try:find_artifact(self.repository,sha)
-            except ValueError:
-                minimum=runs[0]['run_attempt']+1
-                atomic(self.artifacts/'build-retry-intent.json',{'runId':runs[0]['id'],'minimumAttempt':minimum})
-                self.cmd(['gh','run','rerun',str(runs[0]['id']),'-R',self.repository])
-        self.wait_run('main',minimum)
-        return {'done':True}
+        target = self.artifacts / 'local-release'
+        if not target.exists():
+            self.progress('build', status='local-release', commit=sha)
+            temp = self.artifacts / ('build-' + uuid.uuid4().hex)
+            cache = Path(os.environ.get('TMPDIR', '/tmp')) / 'SignOs/iphoneos/SourcePackages'
+            self.cmd(['env', 'RELEASE_TAG=' + self.tag(), 'SIGNOS_PACKAGE_CACHE=' + str(cache),
+                      'bash', 'scripts/check_ios_build.sh', str(temp), '--package-ipa'])
+            if self.cmd(['git', 'status', '--porcelain']) or self.cmd(['git', 'rev-parse', 'HEAD']) != sha:
+                raise ValueError('Frozen checkout changed during build')
+            prepare_release(temp, self.tag(), sha)
+            temp.rename(target)
+        self.local_package()
+        self.cmd(['git', 'push', 'origin', sha + ':refs/heads/main'])
+        return {'done': True}
+
+    def verify_remote_tag(self):
+        ref = 'refs/tags/' + self.tag()
+        lines = self.cmd(['git', 'ls-remote', 'origin', ref, ref + '^{}']).splitlines()
+        refs = {name: sha for sha, name in (line.split() for line in lines)}
+        if refs.get(ref + '^{}', refs.get(ref)) != self.frozen()['sha']:
+            raise ValueError('Remote release tag does not match frozen commit')
 
     def check_github(self):
         release=self.api(f'repos/{self.repository}/releases/tags/{self.tag()}',missing=True)
         if not release or release['draft']:return {'done':False}
         if not {'SignOs.ipa','build-metadata.json','SHA256SUMS'}<={a['name'] for a in release['assets']}:return {'done':False}
         verify_log(release.get('body'),self.release_notes())
-        runs=[r for r in self.runs(self.tag()) if r['status']=='completed' and r['conclusion']=='success']
-        if not runs:return {'done':False}
+        self.verify_remote_tag()
         asset_state=[{k:a.get(k) for k in ('id','name','size','updated_at','digest')} for a in release['assets']]
         cache=self.artifacts/'github-verified.json'
         if cache.exists():
@@ -241,21 +212,21 @@ class Adapter:
         target=self.artifacts/'github';target.mkdir(exist_ok=True)
         self.download_verified_release(target)
         downloaded_sums=(target/'SHA256SUMS').read_text()
-        ci,meta=self.ci_package()
+        ci,meta=self.local_package()
         (target/'release-batch.json').write_bytes((ci/'release-batch.json').read_bytes())
         (target/'release-notes.json').write_bytes((ci/'release-notes.json').read_bytes())
         prepare_release(target,self.tag(),self.frozen()['sha'])
         if (target/'SignOs.ipa').read_bytes()!=(ci/'SignOs.ipa').read_bytes() or (target/'build-metadata.json').read_bytes()!=(ci/'build-metadata.json').read_bytes():
-            raise ValueError('Release assets differ from the exact frozen CI artifact')
+            raise ValueError('Release assets differ from the exact frozen local artifact')
         # prepare_release verifies both checksums directly; compare the originally downloaded sums too.
         expected=hashlib.sha256((target/'SignOs.ipa').read_bytes()).hexdigest()+'  SignOs.ipa\n'+hashlib.sha256((target/'build-metadata.json').read_bytes()).hexdigest()+'  build-metadata.json\n'
         if downloaded_sums!=expected:raise ValueError('Release checksums mismatch')
-        result={'url':release['html_url'],'runId':runs[0]['id'],'sha256':meta['sha256']}
+        result={'url':release['html_url'],'tag':self.tag(),'commit':self.frozen()['sha'],'sha256':meta['sha256']}
         atomic(cache,{'assets':asset_state,'commit':self.frozen()['sha'],'result':result})
         return {'done':True,'result':result}
 
     def download_verified_release(self,target):
-        # Called only after REST assets and the exact tag workflow are verified.
+        # Called only after REST assets and the exact tag are verified.
         # GitHub's CLI lookup can briefly lag a newly published REST release.
         for attempt in range(3):
             try:
@@ -271,17 +242,18 @@ class Adapter:
         tags=self.cmd(['git','tag','--list',tag])
         if tags:
             if self.cmd(['git','rev-list','-n','1',tag])!=sha:raise ValueError('Existing tag points to another commit; published tags cannot move')
-        self.release_notes()
-        if not tags:self.cmd(['git','tag','-a',tag,sha,'-m','SignOs '+self.frozen()['version']])
-        remote=self.cmd(['git','ls-remote','origin','refs/tags/'+tag])
-        if not remote:self.cmd(['git','push','origin','refs/tags/'+tag])
-        minimum=0
-        runs=self.runs(tag)
-        if runs and runs[0]['status']=='completed' and runs[0]['conclusion']!='success':
-            minimum=runs[0]['run_attempt']+1
-            atomic(self.artifacts/'github-retry-intent.json',{'runId':runs[0]['id'],'minimumAttempt':minimum})
-            self.cmd(['gh','run','rerun',str(runs[0]['id']),'-R',self.repository])
-        self.wait_run(tag,minimum)
+        target, _ = self.local_package()
+        if not tags:
+            self.cmd(['git','tag','-a',tag,sha,'-m','SignOs '+self.frozen()['version']])
+        if not self.cmd(['git','ls-remote','origin','refs/tags/'+tag]):
+            self.cmd(['git','push','origin','refs/tags/'+tag])
+        self.verify_remote_tag()
+        if self.api(f'repos/{self.repository}/releases/tags/{tag}', missing=True):
+            raise ValueError('Existing release is incomplete; refusing to overwrite assets')
+        self.progress('github', status='uploading', tag=tag)
+        self.cmd(['gh', 'release', 'create', tag, '-R', self.repository, '--verify-tag',
+                  '--title', 'SignOs ' + tag, '--notes-file', str(target / 'release-notes.md'),
+                  *[str(target / name) for name in ('SignOs.ipa', 'build-metadata.json', 'SHA256SUMS')]])
         return {'done':True}
 
     def ota_receipt(self,check_fixed=True):
@@ -308,7 +280,7 @@ class Adapter:
         local=Path(self.config['outputRoot'])/expected['version']/'signed.ipa'
         if not local.exists() or local.read_bytes()!=blob:raise ValueError('Fixed IPA does not match retained signed original')
         provenance=json.loads((self.artifacts/'ota-input.json').read_text())
-        _,ci=self.ci_package()
+        _,ci=self.local_package()
         if provenance['sourceCommit']!=expected['sha'] or provenance['unsignedIpaSha256']!=ci['sha256']:
             raise ValueError('OTA signing intent belongs to another commit or artifact')
         with zipfile.ZipFile(local) as archive:
@@ -326,7 +298,7 @@ class Adapter:
 
     def run_ota(self):
         notes=changelog(self.release_notes())
-        target,meta=self.ci_package()
+        target,meta=self.local_package()
         args=['python3',self.options['ota_publisher'],'--config',str(self.private),'--ipa',str(target/'SignOs.ipa'),
               '--version',self.frozen()['version'],'--build-number',self.frozen()['buildNumber'],'--notes',notes]
         plan=self.cmd([*args,'--plan']);atomic(self.artifacts/'ota-plan.json',json.loads(plan))

@@ -221,19 +221,16 @@ SignOs 使用 `signos-production` 配置，适配器为 `scripts/signos_release_
 ### GitHub Actions 构建检查
 
 [工作流](.github/workflows/ios-build.yml) 在涉及客户端的 `main` push 和面向 `main` 的 PR
-时自动运行，另保留手动构建和 `v*` 标签发布入口。自动触发路径覆盖 `Feather/`、Xcode
+时自动运行，另保留手动构建。协调器冻结提交跳过云端构建，标签不触发 Actions 发布。自动触发路径覆盖 `Feather/`、Xcode
 工程与配置、本地 Swift 包源码与清单、子模块引用与配置、`Makefile`、许可证资源配置、
 Swift 回归、客户端构建、发布脚本及对应回归、模拟器回归脚本和构建工作流自身；纯服务、文档、规则和其他
 非客户端改动跳过自动构建。
-路径过滤不影响标签发布或手动构建。使用 `macos-26` 与 Xcode 26+，递归检出子模块，
+路径过滤不影响手动构建。使用 `macos-26` 与 Xcode 26+，递归检出子模块，
 检查 Xcode 和 iOS SDK 后，仅执行一次 `generic/platform=iOS` 的 Release 构建，
 设置 `CODE_SIGNING_ALLOWED=NO` 并锁定 `Package.resolved` 的依赖版本。PR 和其他分支的手动构建以编译、链接成功为准；
-`main` push 与 `main` 手动构建还会打包、校验 IPA 并保留发布产物。正式 main / 标签发布
-使用同一 `signos-production-release` 并发组，关闭进行中取消并保留多批排队；PR 与其他
-分支检查另组。正式构建和标签发布须通过冻结批次校验，手动入口不能借用后来 main 的提交。
-
+`main` push 与 `main` 手动构建还会打包、校验 IPA 并保留检查产物。正式发布独立使用本机冻结构建。
 日常 push / PR 和手动构建不运行 Swift / Python 回归，不启动、安装或运行模拟器。
-`main` 构建使用 `--package-ipa` 模式，上传 `SignOs-ci-<commit>`，包含 IPA 和构建元数据。仅引入冻结清单的提交附带经校验的清单与中文日志，可供标签发布复用。产物
+`main` 构建使用 `--package-ipa` 模式，上传 `SignOs-ci-<commit>`，包含 IPA 和构建元数据。产物
 保留 14 天；其他构建不打包或上传成功产物。失败时尝试上传构建日志与 Xcode result bundle，
 保留 7 天。
 流水线不依赖私有 `TLS_DIR` 或分发签名材料。**CI 成功不能替代功能验收**；功能按改动范围
@@ -341,50 +338,19 @@ python3 scripts/test_download_manager_simulator.py <SIMULATOR_UDID>
 流水线自动生成发布批次或发版，失败时按实际原因报告。
 
 用户明确要求发布后，任务才登记就绪，由协调负责人整合并完成必要检查、统一分配
-版本、冻结批次及最终提交，再推进 `main`。等待 **冻结提交** 的
-`iOS Build Check / iOS Release build` 成功，完成 GitHub Release 和同产物 OTA 签名、
-固定渠道更新后，读取共同发布凭证并交付安装链接。服务仅在用户明确要求部署时部署，
-核对进程及真实 HTTPS 接口。
+版本、冻结批次及最终提交。协调器在干净的冻结工作树完成本机构建与校验，再推进 `main`。
 
 ### GitHub Release 标准发布流程
 
-仅在用户明确要求发布时，由协调负责人对冻结批次执行以下步骤。发布标签使用 `vX.Y.Z`，例如 `v1.0.11`。
-整合及必要检查通过后，统一将 `Feather.xcconfig` 的 `FEATHER_PROJECT_VERSION`
-更新为 `X.Y.Z`，并递增 Xcode 工程的 `CURRENT_PROJECT_VERSION`，将版本改动纳入
-批次最终提交后冻结。每个获授权的 App 发布批次都发布新版，版本号和构建号均须高于之前
-发出的包。推进该冻结提交到 `main`，等待其 `iOS Build Check` 成功，再为该提交打标签：
-
-```sh
-# 将版本与完整提交 SHA 替换为本次发布值
-git tag -a v1.0.11 <verified-commit-sha> -m "SignOs 1.0.11"
-git push origin v1.0.11
-```
-
-标签 push **不再执行 iOS 构建**。发布任务通过 `scripts/find_release_artifact.py` 查找
-同一仓库、同一完整提交 SHA 的成功 `main` push / 手动构建，只下载其中未过期的
-`SignOs-ci-<commit>` 产物；不使用其他提交、标签或 PR 构建。随后重新校验包版本、
-身份、提交、大小和 SHA-256，生成校验和与发布说明。此流程不自动运行回归；发布前按改动
-范围完成本地验证，需要完整回归时运行上文的手动工作流。只有构建成功、标签版本与
-IPA 版本一致，且下载产物的提交、身份、大小和校验和通过检查，
-`Publish GitHub Release` 才会发布以下长期下载文件：
-
-- `SignOs.ipa`：未经过分发签名的 iOS 包，安装前需自行签名。
-- `build-metadata.json`：提交、版本、构建号、最低 iOS 版本和 IPA SHA-256。
-- `SHA256SUMS`：IPA 和元数据的 SHA-256；下载后运行 `shasum -a 256 -c SHA256SUMS` 验证。
-
-`main` 构建的中间产物 `SignOs-ci-<commit>` 保留 14 天，Release 附件长期保留。
-若该提交没有成功构建产物或产物已过期，标签发布会失败并提示先重跑该提交对应的
-`main` 构建工作流，再重跑标签工作流；不会自动重复构建或改用其他提交的包。
-标签发布在 Ubuntu 上完成，无须再次申请 macOS runner。IPA 安装前需另行签名。
-跨工作流产物下载使用 `GITHUB_TOKEN` 的 `actions: read` 权限，见
-[download-artifact 官方说明](https://github.com/actions/download-artifact/blob/v4/README.md#download-artifacts-from-other-workflow-runs-or-repositories)。
-
-Release 说明包含安装要求和自动生成的变更记录。发布使用仓库自带的
-`GITHUB_TOKEN`，无须私有签名或 TLS 配置。等待标签对应的整个工作流成功，
-再核对 Release 附件及包内版本；失败时修复后重跑对应工作流，不移动已发布标签。
-此流程不更新 `app-repo.json` 或 OTA/Cloudflare 渠道。使用 `GITHUB_TOKEN`
-创建的 Release 不会再触发旧 `Update Repository` 工作流，见
-[GitHub 的工作流触发规则](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)。
+1. 协调器整合参与提交，递增版本与构建号，运行回归和 `make iphoneos`。此预检包保留在本机。
+2. 冻结后核对提交、批次清单与中文日志，设置 `RELEASE_TAG=vX.Y.Z` 并执行
+   `bash scripts/check_ios_build.sh <独立输出目录> --package-ipa`。使用独立 DerivedData，只共享 Swift 包缓存。
+   校验 IPA 身份、版本、构建号、大小、散列及私有资源排除规则。
+3. 将冻结提交推至 `main`，验证标签指向同一提交。协调器通过本机已授权的 `gh release create --verify-tag`
+   上传未分发签名的 `SignOs.ipa`、`build-metadata.json`、`SHA256SUMS`，下载回验原始附件和中文日志。
+   已发布标签不可移动，不覆盖已有附件。普通 CI 产物不参与发布。
+4. 对同一份本机 IPA 执行 OTA 计划检查、签名、固定渠道更新及完整下载回验，保留共同凭证。
+   旧的 Update Repository 工作流跳过 SignOs，现有软件源继续读取 GitHub Release。
 
 After pulling a change to `.gitmodules`, run `git submodule sync --recursive`
 before updating submodules. Zsign is pinned to the project-maintained fork for

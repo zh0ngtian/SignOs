@@ -6,6 +6,8 @@ on:
 
 jobs:
   build:
+    # Coordinated SignOs releases already feed the managed source.
+    if: github.repository != 'zh0ngtian/SignOs'
     runs-on: macos-latest
 
     steps:

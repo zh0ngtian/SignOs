@@ -62,7 +62,7 @@ SignOs 发布任务的就绪验证 JSON 必须同时提供 releaseNotes。每个
 
 校验要求非空条目、简体中文语言标记及具体中文说明（至少四个汉字），拒绝纯英文、TODO/TBD 和“修复已知问题”等常见占位。变更内容是否准确仍由任务复核负责。所有任务缺失或不合格时，prepare 在版本分配、构建与发布前报错，不生成替代日志。
 
-通用协调器的冻结清单只保存固定公开字段，SignOs prepare 因此生成项目专用的 .release-notes.json，记录批次、已分配版本/构建号与任务 ID、SHA、公开变更说明，由正常 freeze 一并提交。CI 校验该文件与 .release-batch.json 的批次、版本及任务身份一致，build-metadata.json 保存 releaseNotesSha256，CI 产物包含 release-notes.json。标签发布复验文件散列；适配器还核对产物日志与冻结工作树文件完全相同。
+通用协调器的冻结清单只保存固定公开字段，SignOs prepare 因此生成项目专用的 .release-notes.json，记录批次、已分配版本/构建号与任务 ID、SHA、公开变更说明，由正常 freeze 一并提交。本机冻结构建校验该文件与 .release-batch.json 的批次、版本及任务身份一致，build-metadata.json 保存 releaseNotesSha256，本机产物包含 release-notes.json。标签发布复验文件散列；适配器还核对产物日志与冻结工作树文件完全相同。
 
 GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正文另附中文安装及校验说明，现有软件源继续从 Release 同步。发布验收检查实际 GitHub 正文与 OTA notes，IPA 校验缓存不能绕过日志检查。恢复已有 OTA 暂存包时，在激活固定渠道前检查日志，错误暂存包及证据保留，按既有修复流程处理。
 
@@ -77,16 +77,13 @@ GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正�
 | --- | --- |
 | prepare | 根据项目版本、现有 Release、OTA 和已暂存版本保留一次版本 / 构建号分配；完成合并后的回归和 `make iphoneos`，核对包身份、版本与构建输入稳定性 |
 | freeze | 协调器写入去除私有信息的 `.release-batch.json`，创建最终提交并记录完整 SHA、清单散列、任务祖先关系、版本和目标；清单不嵌入自身提交的哈希 |
-| build | 仅将冻结提交推进 main；核对该 SHA 的 main run，构建失败或产物过期时恢复同一个提交的构建，不重建无关 main；保存 CI run 与批次产物 |
-| github | 为冻结提交发布不可移动的 `vX.Y.Z`；标签 job 复用同 SHA / 同批次 CI 产物；核对整个工作流和 Release 附件、原始 SHA256SUMS |
-| ota | 对同一 CI IPA 先 `--plan`，保留签名输入来源，复用现有私有签名配置与兼容基线；发布、完整 HTTPS GET 和独立验签；已完成的签名包不重复签名 |
-| verify | 核对所有渠道的已验收结果仍属于本批次；共同凭证包含最终 SHA、CI / release run、未签名与签名散列、固定入口及各阶段结果，任务才标记 complete |
+| build | 核对干净的冻结工作树，运行本机无签名 Release 构建。验证版本、身份、批次与中文日志，保留 local-release 目录和 SHA-256，再推进 main |
+| github | 核对不可移动的远端标签，用本机 gh 发布，下载回验同一份 IPA、元数据和原始 SHA256SUMS |
+| ota | 对同一本机 IPA 先执行 `--plan`，保留签名输入来源，复用私有配置与兼容基线，完整 HTTPS GET 和独立验签 |
+| verify | 共同凭证关联冻结 SHA、本机元数据、Release、签名前后散列和固定入口，全部通过才完成 |
 
-CI 正式 main / 标签使用同一 `signos-production-release` 并发组，
-`cancel-in-progress: false`、`queue: max`；PR 和其他分支检查另组。
-`scripts/check_release_batch.py` 核对批次目标、版本、所有任务的祖先关系，以及事件 SHA
-是否为引入该清单的精确提交；CI 检出完整历史。构建元数据绑定 batch ID 和清单散列，
-`prepare_github_release.py` 复验该绑定。之后的文档提交不能代替冻结提交的产物来源。
+普通 CI 保留独立构建与手动入口。冻结提交和标签发布由本机协调器串行处理，不等待云端机器。
+构建中断保留诊断，已验证的本机包可按批次重新核对，缺失或损坏时不借用其他批次产物。
 
 ## 恢复与完成
 
@@ -136,7 +133,7 @@ SignOs 适配器对 `gh api` 的无参数 GET 和 `gh release list` 只读查询
 或连接超时时最多尝试三次，间隔 1、2 秒。持续失败仍保留诊断并停止；鉴权错误、POST
 和发布操作不重放，继续按原阶段核对实际效果。此处理不移动标签，也不借用其他提交产物。
 
-GitHub 附件验收在 REST 已确认完整 Release、且同一冻结提交的标签工作流成功后，
+GitHub 附件验收在 REST 已确认完整 Release、且远端标签指向冻结提交后，
 CLI 下载若短暂返回 `release not found`，最多尝试三次，间隔 1、2 秒。
 下载成功后仍核对完整 IPA、元数据及原始 SHA256SUMS；持续不可见或认证、校验失败照常停止。
 
