@@ -135,7 +135,7 @@ SignOs 适配器对 `gh api` 的无参数 GET 和 `gh release list` 只读查询
 
 GitHub 附件验收在 REST 已确认完整 Release、且远端标签指向冻结提交后，
 CLI 下载若短暂返回 `release not found`，最多尝试三次，间隔 1、2 秒。
-下载成功后仍核对完整 IPA、元数据及原始 SHA256SUMS；持续不可见或认证、校验失败照常停止。
+断流、超时和 HTTP 502–504 仅重试受影响的附件，含首次最多五次。下载成功后仍核对完整 IPA、元数据及原始 SHA256SUMS；持续不可见或认证、校验失败照常停止。
 
 ## 验收范围
 

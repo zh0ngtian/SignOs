@@ -171,7 +171,21 @@ class AdapterRecoveryTests(unittest.TestCase):
                 try:result=a.check_github()
                 except RuntimeError:result=None
             self.assertIsNotNone(result,'a verified published release must tolerate one CLI visibility miss')
-            self.assertTrue(result['done']);self.assertEqual(len(commands),2)
+            self.assertTrue(result['done']);self.assertEqual(len(commands),4)
+
+    def test_incomplete_release_download_only_retries_interrupted_asset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = self.adapter(Path(directory))
+            names = []
+            def cmd(args):
+                names.append(args[args.index('--pattern') + 1])
+                if len(names) == 2:
+                    raise RuntimeError('unexpected EOF')
+            a.cmd = cmd
+            with patch('signos_release_adapter.time.sleep'):
+                a.download_verified_release(a.root)
+            self.assertEqual(names, ['build-metadata.json', 'SHA256SUMS', 'SHA256SUMS', 'SignOs.ipa'])
+
 
     def test_release_download_visibility_retries_are_bounded(self):
         with tempfile.TemporaryDirectory() as directory:
