@@ -44,7 +44,7 @@ fi
 
 mkdir -p "$BUILD_OUTPUT/Payload"
 ditto "$BUILD_OUTPUT/DerivedData/Build/Products/Release-iphoneos/SignOs.app" "$BUILD_OUTPUT/Payload/SignOs.app"
-ditto -c -k --sequesterRsrc --keepParent "$BUILD_OUTPUT/Payload" "$BUILD_OUTPUT/SignOs.ipa"
+ditto -c -k --norsrc --noextattr --keepParent "$BUILD_OUTPUT/Payload" "$BUILD_OUTPUT/SignOs.ipa"
 
 python3 - "$BUILD_OUTPUT" <<'PY'
 import hashlib
