@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "batchId": "76226ddd-cc60-4de6-b2f3-3127f75617b6",
+  "batchId": "a37fd493-2e0e-4ab0-8ed4-13d3ec8ae6ce",
   "language": "zh-Hans",
-  "version": "1.1.25",
-  "buildNumber": "47",
+  "version": "1.1.26",
+  "buildNumber": "48",
   "tasks": [
     {
       "id": "signos-spacing-ci-20261220",
@@ -18,6 +18,13 @@
       "sha": "41f23db6f4a6d72b62ae81c3e38e7a6e4178f32b",
       "changes": [
         "正式安装包改由本机构建和校验，GitHub Release 与 OTA 使用同一份构建产物，避免因云端构建机器不足而延迟发布。"
+      ]
+    },
+    {
+      "id": "signos-download-1220",
+      "sha": "5c8800ad6f04e656de711457474d9c379859033b",
+      "changes": [
+        "改进发布时的附件校验，网络短暂中断时只重试受影响的文件，避免重复上传。"
       ]
     }
   ]
