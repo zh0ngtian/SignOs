@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "batchId": "a37fd493-2e0e-4ab0-8ed4-13d3ec8ae6ce",
+  "batchId": "7cfd8731-52b1-414b-852b-a171d597b72e",
   "language": "zh-Hans",
-  "version": "1.1.26",
-  "buildNumber": "48",
+  "version": "1.1.27",
+  "buildNumber": "49",
   "tasks": [
     {
       "id": "signos-spacing-ci-20261220",
@@ -25,6 +25,13 @@
       "sha": "5c8800ad6f04e656de711457474d9c379859033b",
       "changes": [
         "改进发布时的附件校验，网络短暂中断时只重试受影响的文件，避免重复上传。"
+      ]
+    },
+    {
+      "id": "signos-ipa-1220",
+      "sha": "221e7da75ce9524f52bf12df5334fe2f4cac1538",
+      "changes": [
+        "修复本机打包时额外的 macOS 元数据导致 OTA 无法识别主应用的问题，发布前增加安装包兼容性预检。"
       ]
     }
   ]
