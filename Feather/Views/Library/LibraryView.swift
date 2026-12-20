@@ -42,37 +42,41 @@ struct LibraryView: View {
     }
 
     var body: some View {
+        let filtered = self.filtered
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
                     WSHeroHeader(eyebrow: "\(applications.count) 个应用", title: "应用")
                     searchBar
-                    if scope == "updates", !filtered.isEmpty {
-                        HStack {
-                            Text("可更新 \(filtered.count) 个应用").font(.subheadline).foregroundStyle(.secondary)
-                            Spacer()
-                            WSSearchCapsuleButton(title: "Update All") {
-                                for app in filtered { if let update = updates.update(for: app.primary) { AppOperations.update(update) } }
-                            }
-                        }
-                    }
-                    LazyVStack(spacing: WSSpacing.md) {
-                        ForEach(filtered) { application in
-                            NavigationLink { ApplicationDetailView(identifier: application.id, packageUUID: application.primary.uuid) } label: {
-                                applicationCard(application)
-                            }
-                            .buttonStyle(.plain)
-                            .contextMenu {
-                                Button("删除", systemImage: "trash", role: .destructive) {
-                                    deletion = AppPackageDeletion.Request(application: application)
-                                }
-                            }
-                        }
-                    }
                     if filtered.isEmpty {
                         WSEmptyState(icon: scope == "updates" ? "checkmark.seal" : "square.stack.3d.up",
                             title: emptyTitle,
                             message: search.isEmpty ? "导入应用，或从软件源下载。下拉可检查更新。" : "没有匹配的应用。")
+                            // The segmented picker draws 1 pt below its layout bounds.
+                            .padding(.top, 1)
+                    } else {
+                        if scope == "updates" {
+                            HStack {
+                                Text("可更新 \(filtered.count) 个应用").font(.subheadline).foregroundStyle(.secondary)
+                                Spacer()
+                                WSSearchCapsuleButton(title: "Update All") {
+                                    for app in filtered { if let update = updates.update(for: app.primary) { AppOperations.update(update) } }
+                                }
+                            }
+                        }
+                        LazyVStack(spacing: WSSpacing.md) {
+                            ForEach(filtered) { application in
+                                NavigationLink { ApplicationDetailView(identifier: application.id, packageUUID: application.primary.uuid) } label: {
+                                    applicationCard(application)
+                                }
+                                .buttonStyle(.plain)
+                                .contextMenu {
+                                    Button("删除", systemImage: "trash", role: .destructive) {
+                                        deletion = AppPackageDeletion.Request(application: application)
+                                    }
+                                }
+                            }
+                        }
                     }
                     if !updates.checkIssues.isEmpty {
                         WSCard {
