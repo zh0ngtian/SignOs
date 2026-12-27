@@ -1,37 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "7cfd8731-52b1-414b-852b-a171d597b72e",
+  "batchId": "6fed6a7a-0ca1-4df1-a058-7e637553aba0",
   "language": "zh-Hans",
-  "version": "1.1.27",
-  "buildNumber": "49",
+  "version": "1.1.28",
+  "buildNumber": "50",
   "tasks": [
     {
-      "id": "signos-spacing-ci-20261220",
-      "sha": "38823a0ab04332dfd098a816045afd1cb833b4cf",
+      "id": "signos-github-inline-3c2b827-20261227",
+      "sha": "3c2b8270f596c5d32a2e1d700f5e16cf12b6ff48",
       "changes": [
-        "修复应用页「全部」「可更新」「待安装」列表为空时提示卡片上方留白过大的问题，统一卡片上下间距。",
-        "调整构建流程，普通提交可独立完成安装包校验，正式发布仍严格核对冻结批次。"
-      ]
-    },
-    {
-      "id": "signos-local-release-1220",
-      "sha": "41f23db6f4a6d72b62ae81c3e38e7a6e4178f32b",
-      "changes": [
-        "正式安装包改由本机构建和校验，GitHub Release 与 OTA 使用同一份构建产物，避免因云端构建机器不足而延迟发布。"
-      ]
-    },
-    {
-      "id": "signos-download-1220",
-      "sha": "5c8800ad6f04e656de711457474d9c379859033b",
-      "changes": [
-        "改进发布时的附件校验，网络短暂中断时只重试受影响的文件，避免重复上传。"
-      ]
-    },
-    {
-      "id": "signos-ipa-1220",
-      "sha": "221e7da75ce9524f52bf12df5334fe2f4cac1538",
-      "changes": [
-        "修复本机打包时额外的 macOS 元数据导致 OTA 无法识别主应用的问题，发布前增加安装包兼容性预检。"
+        "修复添加 GitHub 订阅时必须退出再进入才能确认的问题。解析成功后可在当前弹窗核对应用信息并确认添加到软件源。",
+        "多选 IPA 时可在同一弹窗查看每个附件的解析进度、分别确认添加，并单独重试解析失败的附件。"
       ]
     }
   ]
