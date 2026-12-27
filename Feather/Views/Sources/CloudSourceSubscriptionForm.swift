@@ -9,11 +9,55 @@ struct CloudSourceSubscriptionForm: View {
     @State private var selectedCandidates: Set<Int64> = []
     @State private var assetPatterns: [Int64: String] = [:]
     @State private var addedCandidates: Set<Int64> = []
+    @State private var results: [(name: String, entryID: String?)] = []
+    @State private var showingResults = false
     @State private var isDiscovering = false
     @State private var discoveryError: String?
 
     var body: some View {
         Form {
+            ForEach(results.indices, id: \.self) { index in
+                let result = results[index]
+                if let subscription = store.snapshot?.entries.first(where: { $0.id == result.entryID }) {
+                    CloudSourceParseResult(store: store, entry: subscription, assetName: result.name)
+                } else {
+                    Section(result.name) {
+                        Text("已创建订阅，暂时无法获取解析状态。")
+                        if result.entryID != nil {
+                            Button("刷新状态") { Task { await store.refresh() } }.disabled(store.isBusy)
+                        }
+                    }
+                }
+            }
+            if !showingResults { subscriptionFields.disabled(store.isBusy || isDiscovering) }
+            if let error = discoveryError ?? store.errorMessage { Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange) } }
+        }
+        .interactiveDismissDisabled(store.isBusy)
+        .navigationTitle(showingResults ? "解析结果" : entry == nil ? "添加订阅" : "订阅设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if showingResults {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }.disabled(store.isBusy)
+                }
+            } else {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(store.isBusy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(entry == nil && selectedCandidates.count > 1 ? "解析 \(selectedCandidates.count) 个 IPA" : "解析") { Task { await save() } }
+                        .disabled(store.isBusy || isDiscovering || !canSave)
+                        .accessibilityIdentifier("cloud-source-parse")
+                }
+            }
+        }
+        .task { if let entry { config = entry.config } }
+        .onChange(of: config.kind) { clearCandidates() }
+        .onChange(of: config.repository) { clearCandidates() }
+        .onChange(of: config.tagPrefix) { clearCandidates() }
+        .onChange(of: config.includePrereleases) { clearCandidates() }
+    }
+
+    private var subscriptionFields: some View {
+        Group {
             Section {
                 Picker("订阅类型", selection: $config.kind) { Text("GitHub Release").tag("github"); Text("直接 IPA 地址").tag("url") }
             }
@@ -62,26 +106,8 @@ struct CloudSourceSubscriptionForm: View {
             }
             if entry != nil { Section { Toggle("暂停自动同步", isOn: $config.paused) } }
             if isDiscovering { Section { ProgressView("正在读取 Release…") } }
-            if store.isBusy { Section { ProgressView("正在添加订阅…") } }
-            if let error = discoveryError ?? store.errorMessage { Section { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange) } }
+            if store.isBusy && results.isEmpty { Section { ProgressView("正在添加订阅…") } }
         }
-        .disabled(store.isBusy || isDiscovering)
-        .interactiveDismissDisabled(store.isBusy)
-        .navigationTitle(entry == nil ? "添加订阅" : "订阅设置")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(store.isBusy) }
-            ToolbarItem(placement: .confirmationAction) {
-                Button(entry == nil && selectedCandidates.count > 1 ? "解析 \(selectedCandidates.count) 个 IPA" : "解析") { Task { await save() } }
-                    .disabled(store.isBusy || isDiscovering || !canSave)
-                    .accessibilityIdentifier("cloud-source-parse")
-            }
-        }
-        .task { if let entry { config = entry.config } }
-        .onChange(of: config.kind) { clearCandidates() }
-        .onChange(of: config.repository) { clearCandidates() }
-        .onChange(of: config.tagPrefix) { clearCandidates() }
-        .onChange(of: config.includePrereleases) { clearCandidates() }
     }
 
     private let ruleHelp = "* 可匹配版本号等变化的文字。每条规则应只匹配一个 IPA；后续出现多个匹配时会保留原版本并提示调整。"
@@ -152,12 +178,52 @@ struct CloudSourceSubscriptionForm: View {
             subscription.assetPattern = (assetPatterns[candidate.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return subscription
         }
-        let savedCount = await store.save(configurations: configurations)
-        for candidate in assets.prefix(savedCount) {
+        let savedIDs = await store.save(configurations: configurations)
+        for (candidate, entryID) in zip(assets, savedIDs) {
+            results.append((candidate.name, entryID))
             selectedCandidates.remove(candidate.id)
             addedCandidates.insert(candidate.id)
         }
-        if savedCount == assets.count { dismiss() }
+        showingResults = !assets.isEmpty && savedIDs.count == assets.count
+    }
+}
+
+private struct CloudSourceParseResult: View {
+    let store: CloudSourceStore
+    let entry: CloudSourceEntry
+    var assetName: String?
+
+    var body: some View {
+        Section(assetName ?? "同步状态") {
+            HStack {
+                Text(entry.statusText)
+                if entry.isWorking { Spacer(); ProgressView() }
+            }
+            if let error = entry.error {
+                Label(error.message, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                Text(error.code).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            if assetName == nil || entry.status == "failed" {
+                Button("重试同步") { Task { await store.synchronize(entry) } }
+                    .disabled(entry.isWorking || store.isBusy || entry.config.paused)
+            }
+        }
+        if let current = entry.current {
+            Section(entry.published ? "已发布的应用" : "解析结果") {
+                LabeledContent("应用名称", value: current.metadata.name)
+                LabeledContent("Bundle ID", value: current.metadata.bundleIdentifier)
+                LabeledContent("版本", value: current.metadata.version)
+                if let build = current.metadata.buildVersion { LabeledContent("构建号", value: build) }
+                if let minimum = current.metadata.minOSVersion { LabeledContent("最低 iOS", value: minimum) }
+                LabeledContent("IPA 大小", value: ByteCountFormatter.string(fromByteCount: current.inspection.fullBytes, countStyle: .file))
+                if let url = URL(string: current.downloadURL) { ShareLink(item: url) { Label("原始 IPA 下载地址", systemImage: "link") } }
+                if !entry.published && entry.status == "ready" {
+                    Button("确认添加到软件源") { Task { await store.confirm(entry) } }
+                        .disabled(store.isBusy)
+                        .accessibilityIdentifier("cloud-source-confirm-\(entry.id)")
+                }
+            }
+        }
     }
 }
 
@@ -173,28 +239,7 @@ struct CloudSourceEntryView: View {
     var body: some View {
         Form {
             if let entry {
-                Section("同步状态") {
-                    HStack { Text(entry.statusText); if entry.isWorking { Spacer(); ProgressView() } }
-                    if let error = entry.error {
-                        Label(error.message, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                        Text(error.code).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                    Button("重试同步") { Task { await store.synchronize(entry) } }.disabled(entry.isWorking || store.isBusy || entry.config.paused)
-                }
-                if let current = entry.current {
-                    Section(entry.published ? "已发布的应用" : "解析结果") {
-                        LabeledContent("应用名称", value: current.metadata.name)
-                        LabeledContent("Bundle ID", value: current.metadata.bundleIdentifier)
-                        LabeledContent("版本", value: current.metadata.version)
-                        if let build = current.metadata.buildVersion { LabeledContent("构建号", value: build) }
-                        if let minimum = current.metadata.minOSVersion { LabeledContent("最低 iOS", value: minimum) }
-                        LabeledContent("IPA 大小", value: ByteCountFormatter.string(fromByteCount: current.inspection.fullBytes, countStyle: .file))
-                        if let url = URL(string: current.downloadURL) { ShareLink(item: url) { Label("原始 IPA 下载地址", systemImage: "link") } }
-                    }
-                    if !entry.published && entry.status == "ready" {
-                        Section { Button("确认添加到软件源") { Task { await store.confirm(entry) } }.disabled(store.isBusy) }
-                    }
-                }
+                CloudSourceParseResult(store: store, entry: entry)
                 Section("订阅规则") {
                     Text(entry.config.repository ?? entry.config.url ?? "").textSelection(.enabled)
                     if let pattern = entry.config.assetPattern { LabeledContent("IPA 匹配", value: pattern) }

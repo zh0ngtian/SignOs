@@ -56,10 +56,10 @@ final class CloudSourceStore {
         return succeeded
     }
 
-    /// Each IPA is a separate subscription. Return the successfully created prefix
-    /// so a retry only submits the remaining selections, even if refreshing fails.
-    func save(configurations: [CloudSourceConfiguration]) async -> Int {
-        var savedCount = 0
+    /// One ID per successful POST in selection order. A malformed success response
+    /// still counts as saved even if the catalog cannot recover its ID.
+    func save(configurations: [CloudSourceConfiguration]) async -> [String?] {
+        var savedIDs: [String?] = []
         await perform {
             struct Result: Decodable {
                 struct Entry: Decodable { let id: String }
@@ -68,32 +68,40 @@ final class CloudSourceStore {
             }
             var revision = self.snapshot?.revision ?? 0
             var knownIDs = Set(self.snapshot?.entries.map(\.id) ?? [])
-            var attemptedCount = 0
-            do {
-                for config in configurations {
-                    try Task.checkCancellation()
-                    attemptedCount += 1
+            for config in configurations {
+                try Task.checkCancellation()
+                var acknowledged = false
+                do {
                     let data = try await self.request("POST", "/api/entries", body: ["revision": revision, "config": try self.object(config)])
-                    savedCount += 1
+                    acknowledged = true
                     let result = try JSONDecoder().decode(Result.self, from: data)
+                    savedIDs.append(result.entry.id)
                     revision = result.revision
                     knownIDs.insert(result.entry.id)
+                } catch {
+                    // A timed-out POST may have succeeded. Only link a result to
+                    // an unambiguous new entry, never a pre-existing subscription.
+                    let failure = error as NSError
+                    let rejected = failure.domain == "CloudSource" && (400..<500).contains(failure.code)
+                    var recoveredID: String?
+                    if (try? await self.load()) != nil, !rejected {
+                        let matches = self.snapshot?.entries.filter {
+                            !knownIDs.contains($0.id) && $0.config.matchesSubscription(config)
+                        } ?? []
+                        if matches.count == 1 { recoveredID = matches[0].id }
+                    }
+                    if acknowledged || recoveredID != nil { savedIDs.append(recoveredID) }
+                    if recoveredID != nil && savedIDs.count == configurations.count { return }
+                    throw error
                 }
-            } catch {
-                // A timed-out POST may have succeeded remotely. Reconcile that
-                // attempt against new IDs before allowing the remaining retry.
-                if (try? await self.load()) != nil, savedCount < attemptedCount,
-                   self.snapshot?.entries.contains(where: { !knownIDs.contains($0.id) && $0.config.matchesSubscription(configurations[savedCount]) }) == true {
-                    savedCount += 1
-                }
-                throw error
             }
             try await self.load()
         }
+        let savedCount = savedIDs.count
         if savedCount > 0, savedCount < configurations.count, let errorMessage {
             self.errorMessage = "已添加 \(savedCount) 个订阅，剩余 \(configurations.count - savedCount) 个未添加。\(errorMessage)"
         }
-        return savedCount
+        return savedIDs
     }
 
     func confirm(_ entry: CloudSourceEntry) async {

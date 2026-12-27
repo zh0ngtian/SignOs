@@ -279,13 +279,15 @@ xcrun swiftc Feather/Backend/CloudSource/CloudSourceModels.swift \
 私有 GitHub 仓库也可按仓库订阅：软件源服务使用具有仓库读取权限的服务端 GitHub Token 解析，确认发布后通过公开代理提供 IPA，持有源地址的人可匿名下载。管理 Token 仅用于管理，不是下载凭据；现有客户端无需更新。该服务能力已于 2026-10-20 部署；配置、代理范围与线上验收见 [Cloudflare 软件源](distribution/source-aggregator/README.md)。
 
 远端软件源的“添加订阅”支持一次选择同一 GitHub Release 的多个 IPA。每个附件都有独立的
-匹配规则、订阅 ID、同步状态和版本历史；解析成功后仍需逐项确认发布。同 Bundle ID 的
+匹配规则、订阅 ID、同步状态和版本历史。点击“解析”后，弹窗会自动更新每个 IPA 的解析状态，
+成功后可直接核对应用信息并逐项点击“确认添加到软件源”，失败时可在原处重试。关闭弹窗不会
+自动发布，稍后仍可从订阅详情继续确认。同 Bundle ID 的
 不同变体继续按订阅 ID 区分。自动生成的规则若会命中其他附件，则保留精确文件名，需按实际
 命名方式调整后续匹配规则。批量添加失败时保留已成功的项目，重试只提交剩余选择；请求超时
 后能成功刷新远端目录时，也会核对该次请求是否已经创建订阅。
 
 手动完整回归还包含 `CloudSourceSubscriptionRegression`，覆盖独立附件规则、修订号连续写入、
-部分失败重试、响应丢失和目录刷新失败。可单独运行：
+目录重排后的逐项确认、部分失败重试、响应丢失和目录刷新失败。可单独运行：
 
 ```sh
 xcrun swiftc Feather/Utilities/CloudSourceAssetRule.swift \

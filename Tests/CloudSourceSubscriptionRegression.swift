@@ -6,7 +6,22 @@ final class SubscriptionFixtureProtocol: URLProtocol {
     static var writes: [[String: Any]] = []
     static var failPattern: String?
     static var loseResponsePattern: String?
+    static var malformedResponsePattern: String?
+    static var conflictPattern: String?
     static var failRefresh = false
+    static var lastCreatedID: String { entries.last!["id"] as! String }
+    static var confirmations: [String] = []
+
+    static func finishParsing() {
+        for index in entries.indices where entries[index]["status"] as? String == "queued" {
+            entries[index]["status"] = "ready"
+            entries[index]["current"] = [
+                "metadata": ["name": "App", "bundleIdentifier": "test.app", "version": "1.2.3"],
+                "downloadURL": "https://fixture.example/app.ipa", "date": "2026-01-01", "inspectedAt": "2026-01-01",
+                "inspection": ["fullBytes": 123, "downloadedBytes": 123, "crc32": "abc", "plistFormat": "xml"]
+            ] as [String: Any]
+        }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -33,6 +48,17 @@ final class SubscriptionFixtureProtocol: URLProtocol {
             return
         }
         precondition(body["revision"] as! Int == Self.revision, "Each write must use the last returned revision")
+        if request.url!.lastPathComponent == "confirm" {
+            let id = request.url!.deletingLastPathComponent().lastPathComponent
+            let index = Self.entries.firstIndex { $0["id"] as? String == id }!
+            precondition(Self.entries[index]["status"] as? String == "ready")
+            Self.confirmations.append(id)
+            Self.entries[index]["published"] = true
+            Self.entries[index]["status"] = "succeeded"
+            Self.revision += 1
+            respond(["revision": Self.revision, "entry": Self.entries[index]])
+            return
+        }
         var config = body["config"] as! [String: Any]
         Self.writes.append(config)
         if config["assetPattern"] as? String == Self.failPattern {
@@ -44,8 +70,17 @@ final class SubscriptionFixtureProtocol: URLProtocol {
         let entry: [String: Any] = ["id": UUID().uuidString, "revision": 1, "config": config,
             "published": false, "history": [], "status": "queued"]
         Self.entries.append(entry)
+        if config["assetPattern"] as? String == Self.conflictPattern {
+            // Another client created a matching entry and our write was rejected.
+            respond(["error": ["code": "CONFLICT", "message": "修订号冲突"]], status: 409)
+            return
+        }
         if config["assetPattern"] as? String == Self.loseResponsePattern {
             client!.urlProtocol(self, didFailWithError: URLError(.timedOut))
+            return
+        }
+        if config["assetPattern"] as? String == Self.malformedResponsePattern {
+            respond(["revision": Self.revision])
             return
         }
         respond(["revision": Self.revision, "entry": entry])
@@ -103,39 +138,66 @@ struct CloudSourceSubscriptionRegression {
             return config
         }
         let saved = await store.save(configurations: configs)
-        precondition(saved == 2 && store.errorMessage == nil)
+        precondition(saved.count == 2 && store.errorMessage == nil)
         precondition(store.snapshot?.entries.count == 2)
         precondition(Set(store.snapshot!.entries.map(\.id)).count == 2)
         precondition(store.snapshot!.entries.map(\.config.assetPattern) == patterns)
+
+        precondition(saved == store.snapshot!.entries.map(\.id))
+        precondition(store.snapshot!.entries.allSatisfy(\.isWorking))
+        SubscriptionFixtureProtocol.finishParsing()
+        SubscriptionFixtureProtocol.entries.reverse()
+        await store.refresh()
+        precondition(store.snapshot!.entries.allSatisfy { $0.status == "ready" && !$0.published })
+        precondition(SubscriptionFixtureProtocol.confirmations.isEmpty)
+        let first = store.snapshot!.entries.first { $0.id == saved[0] }!
+        precondition(first.config.assetPattern == patterns[0])
+        await store.confirm(first)
+        precondition(SubscriptionFixtureProtocol.confirmations == [first.id])
+        precondition(store.snapshot!.entries.filter(\.published).map(\.id) == [first.id])
+        precondition(store.snapshot!.entries.first { $0.id == saved[1] }?.status == "ready")
 
         var third = base; third.assetPattern = "App-SE.ipa"
         var fourth = base; fourth.assetPattern = "App-Pro.ipa"
         SubscriptionFixtureProtocol.failPattern = fourth.assetPattern
         let partial = await store.save(configurations: [third, fourth])
-        precondition(partial == 1 && store.snapshot?.entries.count == 3)
+        precondition(partial == [SubscriptionFixtureProtocol.lastCreatedID] && store.snapshot?.entries.count == 3)
         precondition(store.errorMessage?.contains("已添加 1 个订阅，剩余 1 个未添加") == true)
         SubscriptionFixtureProtocol.failPattern = nil
         let retried = await store.save(configurations: [fourth])
-        precondition(retried == 1 && store.errorMessage == nil)
+        precondition(retried == [SubscriptionFixtureProtocol.lastCreatedID] && store.errorMessage == nil)
         precondition(store.snapshot?.entries.filter { $0.config.assetPattern == third.assetPattern }.count == 1)
 
         var lost = base; lost.assetPattern = "App-Lost.ipa"
         var remaining = base; remaining.assetPattern = "App-Remaining.ipa"
         SubscriptionFixtureProtocol.loseResponsePattern = lost.assetPattern
         let reconciled = await store.save(configurations: [lost, remaining])
-        precondition(reconciled == 1 && store.snapshot?.entries.count == 5)
+        precondition(reconciled == [SubscriptionFixtureProtocol.lastCreatedID] && store.snapshot?.entries.count == 5)
         SubscriptionFixtureProtocol.loseResponsePattern = nil
-        let remainingCount = await store.save(configurations: [remaining])
-        precondition(remainingCount == 1)
+        let remainingIDs = await store.save(configurations: [remaining])
+        precondition(remainingIDs == [SubscriptionFixtureProtocol.lastCreatedID])
         precondition(store.snapshot?.entries.filter { $0.config.assetPattern == lost.assetPattern }.count == 1)
 
         SubscriptionFixtureProtocol.failRefresh = true
         var final = base; final.assetPattern = "Final.ipa"
-        let finalCount = await store.save(configurations: [final])
-        precondition(finalCount == 1 && store.errorMessage == "刷新失败", "Successful writes must not be retried if catalog refresh fails")
+        let finalIDs = await store.save(configurations: [final])
+        precondition(finalIDs == [SubscriptionFixtureProtocol.lastCreatedID] && store.errorMessage == "刷新失败", "Successful writes must not be retried if catalog refresh fails")
         SubscriptionFixtureProtocol.failRefresh = false
         await store.refresh()
         precondition(store.snapshot?.entries.count == 7)
-        print("CloudSourceSubscriptionRegression passed: distinct rules/IDs, sequential revisions, partial retry, lost response and refresh failure")
+        var conflict = base; conflict.assetPattern = "Concurrent.ipa"
+        SubscriptionFixtureProtocol.conflictPattern = conflict.assetPattern
+        let rejected = await store.save(configurations: [conflict])
+        precondition(rejected.isEmpty && store.errorMessage == "修订号冲突")
+        precondition(store.snapshot?.entries.last?.config.assetPattern == conflict.assetPattern)
+
+        var malformed = base; malformed.assetPattern = "Malformed.ipa"
+        SubscriptionFixtureProtocol.malformedResponsePattern = malformed.assetPattern
+        let recovered = await store.save(configurations: [malformed])
+        precondition(recovered == [SubscriptionFixtureProtocol.lastCreatedID] && store.errorMessage == nil)
+        SubscriptionFixtureProtocol.failRefresh = true
+        let unknown = await store.save(configurations: [malformed])
+        precondition(unknown == [nil] && store.errorMessage != nil, "A 2xx response must not cause duplicate creation")
+        print("CloudSourceSubscriptionRegression passed: ordered IDs, independent confirmation, sequential revisions, partial retry, lost response and refresh failure")
     }
 }
