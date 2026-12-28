@@ -1,6 +1,7 @@
 //! C boundary used only from SignOs's serial worker. Never log input or service responses.
 use base64::prelude::*;
 use isideload::{
+    SideloadError,
     anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackResponse},
     dev::developer_session::*,
@@ -24,6 +25,45 @@ impl std::fmt::Display for Message {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.0)
     }
+}
+
+#[derive(Debug)]
+struct CertificateRequestFailure(Option<i64>);
+
+impl CertificateRequestFailure {
+    fn with_context(error: Report) -> Report {
+        let code = error.iter_reports().find_map(|node| {
+            match node.downcast_current_context::<SideloadError>() {
+                Some(SideloadError::DeveloperError(code, _)) => Some(*code),
+                _ => None,
+            }
+        });
+        error.context(Self(code)).into()
+    }
+}
+
+impl std::fmt::Display for CertificateRequestFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            // The pinned signing library identifies this Apple code as the certificate limit.
+            Some(7460) => {
+                f.write_str("此团队的开发证书已达到上限（Apple 7460）。已有证书未被吊销。")
+            }
+            Some(code) => write!(f, "读取或申请开发证书失败（Apple 错误码 {code}）。"),
+            None => f.write_str("无法读取或申请开发证书。请检查网络和所选开发者团队后重试。"),
+        }
+    }
+}
+
+fn public_error(error: &Report) -> String {
+    if let Some(failure) = error.downcast_current_context::<CertificateRequestFailure>() {
+        return failure.to_string();
+    }
+    error
+        .downcast_current_context::<Message>()
+        .map(|message| message.0)
+        .unwrap_or("操作失败，请检查授权和网络")
+        .to_owned()
 }
 
 #[derive(Clone)]
@@ -124,7 +164,7 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
             &MaxCertsBehavior::<MaxCertsCallbackBox>::Error,
         )
         .await
-        .context(Message("申请开发证书失败，请检查证书配额。未吊销已有证书"))?;
+        .map_err(CertificateRequestFailure::with_context)?;
         result["certificate"] = json!(BASE64_STANDARD.encode(cert.certificate.to_der()?));
         result["p12"] = json!(
             BASE64_STANDARD.encode(
@@ -184,14 +224,8 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
     });
     let mut out = match res {
         Ok(Ok(v)) => v,
-        // Report only our own static contexts. Remote data may contain credentials.
-        Ok(Err(e)) => {
-            let safe = e
-                .downcast_current_context::<Message>()
-                .map(|m| m.0)
-                .unwrap_or("操作失败，请检查授权和网络");
-            json!({"error":safe})
-        }
+        // Report only our own messages and numeric developer codes. Remote text may contain credentials.
+        Ok(Err(e)) => json!({"error": public_error(&e)}),
         Err(_) => json!({"error":"请求超时，请检查连接并核对设备状态"}),
     };
     if !q["vault"].is_null() {
@@ -225,6 +259,34 @@ mod tests {
 
     extern "C" fn abort() -> i32 {
         -1
+    }
+
+    #[test]
+    fn certificate_failures_distinguish_quota_and_non_quota_errors_without_exposing_details() {
+        let developer_error = |code| {
+            CertificateRequestFailure::with_context(
+                report!(SideloadError::DeveloperError(
+                    code,
+                    "fixture-sensitive-response".into()
+                ))
+                .context("fixture-sensitive-request")
+                .into(),
+            )
+        };
+
+        let quota = public_error(&developer_error(7460));
+        assert!(quota.contains("已达到上限") && quota.contains("7460"));
+        let rejected = public_error(&developer_error(1234));
+        assert!(rejected.contains("1234") && !rejected.contains("上限"));
+        let unavailable = public_error(&CertificateRequestFailure::with_context(report!(
+            "fixture-sensitive-network-error"
+        )));
+        assert!(!unavailable.contains("上限"));
+        assert!(
+            [quota, rejected, unavailable]
+                .iter()
+                .all(|message| !message.contains("fixture-sensitive"))
+        );
     }
 
     #[test]
