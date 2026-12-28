@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "4ccab7ee-b5e1-4719-b76e-889f98a97a3a",
+  "batchId": "88c9fc07-9864-4e25-bc1c-bda09558f2e5",
   "language": "zh-Hans",
-  "version": "1.1.32",
-  "buildNumber": "54",
+  "version": "1.1.33",
+  "buildNumber": "55",
   "tasks": [
     {
-      "id": "signos-hotspot-shortcut-084d3d4",
-      "sha": "084d3d42e91ebe2cc1315d59de2a4d2e53707d30",
+      "id": "signos-hotspot-layout-db27a9b",
+      "sha": "db27a9b1fac3752fe149b668d7a12a28643dbfdb",
       "changes": [
-        "修复「SignOs 热点助手」提示「请为此操作中的每个参数选取值」的问题。更新内置快捷指令，修正开启、关闭和重启热点时的条件与操作参数。",
-        "已添加过旧版热点助手的用户，请在「快捷指令」中将旧副本改名，再从应用的「免 VPN 直连」设置获取并添加新版，保留「SignOs 热点助手」名称。"
+        "修复热点助手将「打开」和「关闭」识别为「切换」的问题。现在按命令明确打开或关闭个人热点，重启时先关闭，等待一秒后再打开。",
+        "将设置中的「个人热点」分组移到「免 VPN 直连」上方，并将「获取 SignOs 热点助手」改为纯文字入口。"
       ]
     }
   ]
