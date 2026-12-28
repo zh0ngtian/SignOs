@@ -1,3 +1,4 @@
+import NimbleViews
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -125,6 +126,7 @@ struct DirectSettings: View {
     @AppStorage("personal.hotspot") private var assist = false
     @AppStorage("personal.reminder") private var reminder = true
     @State private var importing = false
+    @State private var showingImportResult = false
     @State private var running = false
     @State private var info = ""
     @State private var restart = false
@@ -135,6 +137,18 @@ struct DirectSettings: View {
         Section {
             LockdownPairingGuide()
             Button("导入 Lockdown 配对文件") { importing = true }
+                .sheet(isPresented: $importing) {
+                    FileImporterRepresentableView(allowedContentTypes: [.data], asCopy: true) { urls in
+                        importing = false
+                        if let url = urls.first { importPickedPair(url) }
+                    }
+                    .ignoresSafeArea()
+                }
+                .alert("Lockdown 配对文件", isPresented: $showingImportResult) {
+                    Button("好", role: .cancel) {}
+                } message: {
+                    Text(info)
+                }
             if direct.hasImportedPair {
                 Button("移除直连配对文件", role: .destructive) { remove = true }
             }
@@ -162,12 +176,6 @@ struct DirectSettings: View {
                 shareURL = url
             } catch { info = error.localizedDescription }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
-            do {
-                try direct.importPair(result.get())
-                info = direct.status
-            } catch { info = error.localizedDescription }
-        }
         Section {
             Toggle("蜂窝网络下调用热点助手", isOn: $assist)
             Toggle("结束后提醒关闭热点", isOn: $reminder)
@@ -190,6 +198,21 @@ struct DirectSettings: View {
         .disabled(running)
         .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {
             Button("重启", role: .destructive) { run { try await direct.shortcut(.restart) } }
+        }
+    }
+
+    private func importPickedPair(_ url: URL) {
+        running = true
+        info = "正在读取并检查配对文件…"
+        Task {
+            defer { running = false }
+            do {
+                try await direct.importPairCopy(url)
+                info = direct.status
+            } catch {
+                info = "导入失败。\(error.localizedDescription)"
+            }
+            showingImportResult = true
         }
     }
 

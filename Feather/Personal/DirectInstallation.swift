@@ -86,15 +86,12 @@ final class DirectInstallation: ObservableObject {
         hasImportedPair = false
     }
 
-    func importPair(_ url: URL) throws {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let bytes = try Data(contentsOf: url)
-        guard bytes.count < 1_048_576,
-            let dict = try PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any],
-            ["HostID", "HostPrivateKey", "HostCertificate", "DeviceCertificate", "RootCertificate", "SystemBUID"]
-                .allSatisfy({ dict[$0] != nil })
-        else { throw PersonalFailure("需要此设备的 Lockdown 配对文件") }
+    func importPairCopy(_ url: URL) async throws {
+        let bytes = try await Task.detached(priority: .userInitiated) {
+            try LockdownImport.readPickerCopy(url)
+        }.value
+        // Use the same parser as a real connection, without opening a session.
+        _ = try await PersonalBridge.request("validatePair", ["pair": bytes.base64EncodedString()])
         try PersonalKeychain.write(bytes, "lockdown")
         hasImportedPair = true
         status = "已导入，请测试直连"

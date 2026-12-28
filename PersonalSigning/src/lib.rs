@@ -174,7 +174,9 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
         tokio::time::timeout(Duration::from_secs(seconds), async {
             match op {
                 "login" | "quota" | "prepare" | "renew" => account(&q, vault.clone(), prompt).await,
-                "probe" | "inspect" | "install" | "refresh" => device::perform(&q).await,
+                "validatePair" | "probe" | "inspect" | "install" | "refresh" => {
+                    device::perform(&q).await
+                }
                 _ => bail!(Message("不支持的操作")),
             }
         })
@@ -223,6 +225,20 @@ mod tests {
 
     extern "C" fn abort() -> i32 {
         -1
+    }
+
+    #[test]
+    fn import_rejects_non_lockdown_plist_before_connecting() {
+        let bytes = b"<plist version=\"1.0\"><dict/></plist>";
+        let answer = run(
+            json!({"op":"validatePair","pair":BASE64_STANDARD.encode(bytes)}),
+            abort,
+        )
+        .unwrap();
+        assert_eq!(
+            answer["error"],
+            "请选择这台设备的完整 Lockdown 配对文件，不能使用 Remote 配对文件。"
+        );
     }
 
     #[test]

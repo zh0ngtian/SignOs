@@ -5,6 +5,34 @@ struct PersonalFailure: LocalizedError {
     init(_ reason: String) { errorDescription = reason }
 }
 
+enum LockdownImport {
+    // Only the system picker's temporary copy belongs to us. Never remove a provider's original.
+    static func readPickerCopy(_ url: URL) throws -> Data {
+        let unreadable = PersonalFailure("无法读取文件。请在“文件”App 中确认文件已下载，再重新选择。")
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+            throw unreadable
+        }
+        let temporary = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+        defer {
+            if url.resolvingSymlinksInPath().path.hasPrefix(temporary.path + "/") {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        let limit = 1_048_576
+        guard let file = try? FileHandle(forReadingFrom: url) else { throw unreadable }
+        defer { try? file.close() }
+        let bytes: Data
+        do {
+            bytes = try file.read(upToCount: limit) ?? Data()
+        } catch {
+            throw unreadable
+        }
+        guard !bytes.isEmpty else { throw PersonalFailure("文件为空，请重新导出 Lockdown 配对文件。") }
+        guard bytes.count < limit else { throw PersonalFailure("配对文件必须小于 1 MB，请确认选择了正确的文件。") }
+        return bytes
+    }
+}
+
 struct PersonalProfile {
     let id: String
     let team: String

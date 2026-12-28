@@ -69,8 +69,16 @@ impl IdeviceProvider for LocalPhone {
 }
 pub async fn perform(q: &Value) -> Result<Value, Report> {
     let op = field(q, "op")?;
-    let record = PairingFile::from_bytes(&BASE64_STANDARD.decode(field(q, "pair")?)?)
-        .context(Message("配对文件格式错误"))?;
+    let record = PairingFile::from_bytes(&BASE64_STANDARD.decode(field(q, "pair")?)?).context(
+        Message(if op == "validatePair" {
+            "请选择这台设备的完整 Lockdown 配对文件，不能使用 Remote 配对文件。"
+        } else {
+            "配对文件格式错误"
+        }),
+    )?;
+    if op == "validatePair" {
+        return Ok(json!({}));
+    }
     let phone = LocalPhone(field(q, "host")?.parse()?, record);
     let mut lock = LockdownClient::connect(&phone)
         .await

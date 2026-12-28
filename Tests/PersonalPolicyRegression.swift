@@ -1,7 +1,41 @@
 import Foundation
 
 @main enum PersonalPolicyRegression {
+    private static func checkPickerCopies() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: folder) }
+        let original = folder.appendingPathComponent("original.plist")
+        let copy = folder.appendingPathComponent("pair.mobiledevicepairing")
+        let bytes = Data("test payload".utf8)
+        try bytes.write(to: original)
+        try files.copyItem(at: original, to: copy)
+        let imported = try LockdownImport.readPickerCopy(copy)
+        precondition(imported == bytes && !files.fileExists(atPath: copy.path))
+        precondition(files.fileExists(atPath: original.path))
+
+        func reject(_ url: URL, _ expected: String) {
+            do {
+                _ = try LockdownImport.readPickerCopy(url)
+                preconditionFailure("Unexpectedly imported invalid input")
+            } catch {
+                precondition(error.localizedDescription.contains(expected))
+            }
+        }
+        reject(copy, "无法读取")
+        reject(folder, "无法读取")
+        precondition(files.fileExists(atPath: original.path))
+        try Data().write(to: copy)
+        reject(copy, "为空")
+        precondition(!files.fileExists(atPath: copy.path))
+        try Data(count: 1_048_576).write(to: copy)
+        reject(copy, "小于")
+        precondition(!files.fileExists(atPath: copy.path))
+    }
+
     static func main() throws {
+        try checkPickerCopies()
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         let grants: [String: Any] = [
             "com.apple.developer.team-identifier": "TEAM",
@@ -59,6 +93,6 @@ import Foundation
                 }
             }
         }
-        print("PersonalPolicyRegression passed: device, team, expiry, certificate, permissions, shortcut routing")
+        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing")
     }
 }
