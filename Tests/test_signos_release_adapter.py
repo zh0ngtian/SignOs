@@ -1,12 +1,13 @@
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 import check_release_batch
@@ -210,5 +211,104 @@ class AdapterRecoveryTests(unittest.TestCase):
             with patch('signos_release_adapter.time.sleep'):
                 with self.assertRaisesRegex(RuntimeError,'401'):a.check_github()
             self.assertEqual(len(commands),1)
+
+class SourcePublicationTests(unittest.TestCase):
+    def setUp(self):
+        self.adapter = Adapter.__new__(Adapter)
+        self.adapter.repository = 'owner/SignOs'
+        self.adapter.data = {
+            'frozen': {'sha': 'a' * 40, 'version': '1.1.1', 'buildNumber': '23'},
+            'results': {'build': {'commit': 'a' * 40, 'sha256': 'b' * 64, 'size': 100}},
+        }
+        record = {
+            'schemaVersion': 1, 'batchId': '11111111-1111-1111-1111-111111111111',
+            'language': 'zh-Hans', 'version': '1.1.1', 'buildNumber': '23',
+            'tasks': [{'id': 'task', 'sha': 'c' * 40, 'changes': ['改进发布后的软件源同步']}],
+        }
+        notes = changelog(record)
+        self.adapter.release_notes = Mock(return_value=record)
+        self.adapter.check_github = Mock(return_value={'done': True, 'result': {'sha256': 'b' * 64}})
+        self.adapter.check_ota = Mock(return_value={'done': True, 'result': {'version': '1.1.1'}})
+        self.download = 'https://github.com/owner/SignOs/releases/download/v1.1.1/SignOs.ipa'
+        self.source = 'https://source.example/sources/yao.json'
+        self.entry = {
+            'id': 'signos', 'published': True, 'presentation': {'legacyDefault': True},
+            'config': {'kind': 'github', 'repository': 'owner/SignOs', 'assetPattern': 'SignOs.ipa'},
+            'current': {'downloadURL': 'previous'},
+        }
+        self.client = Mock(url='https://source.example')
+        self.client.state.return_value = {
+            'settings': {'id': 'yao'},
+            'entries': [self.entry, {**self.entry, 'id': 'archive', 'config': {'kind': 'url'}}],
+        }
+        version = {'version': '1.1.1', 'buildVersion': '23', 'downloadURL': self.download,
+                   'size': 100, 'localizedDescription': notes}
+        self.app = {**version, 'appID': 'signos', 'bundleIdentifier': 'com.signos.app',
+                    'versionDescription': notes, 'versions': [dict(version)]}
+        self.manifests = {self.source: self.app, self.source + '?legacy=1': self.app}
+        self.reads = []
+        for target, kwargs in [
+            ('source_credentials', {'return_value': {}}),
+            ('SourceClient', {'return_value': self.client}),
+            ('urllib.request.urlopen', {'side_effect': self.open_source}),
+            ('time.sleep', {}),
+        ]:
+            hook = patch('signos_release_adapter.' + target, **kwargs)
+            hook.start()
+            self.addCleanup(hook.stop)
+
+    def open_source(self, request, **_):
+        self.assertEqual(request.get_header('User-agent'), 'SignOs-App/1')
+        self.assertIsNone(request.get_header('Authorization'))
+        url = request.full_url
+        self.reads.append(url)
+        return io.BytesIO(json.dumps({'apps': [self.manifests[url]]}).encode())
+
+    def test_sync_runs_after_both_channels_and_verifies_the_existing_subscription(self):
+        for channel in (self.adapter.check_github, self.adapter.check_ota):
+            result = channel.return_value
+            channel.return_value = {'done': False}
+            with self.assertRaisesRegex(ValueError, '须完成'):
+                self.adapter.call('run', 'verify')
+            channel.return_value = result
+        self.client.sync_to.assert_not_called()
+        self.assertEqual(self.reads, [])
+        self.assertTrue(self.adapter.call('run', 'verify')['done'])
+        self.client.sync_to.assert_called_once_with('signos', self.download)
+        verified = self.adapter.call('check', 'verify')
+        self.assertTrue(verified['done'])
+        self.assertEqual(verified['result']['source']['sha256'], 'b' * 64)
+        self.assertEqual(self.reads, [self.source, self.source + '?legacy=1'] * 2)
+
+    def test_already_synced_subscription_needs_no_mutation(self):
+        self.entry['current']['downloadURL'] = self.download
+        self.assertTrue(self.adapter.call('run', 'verify')['done'])
+        self.client.sync_to.assert_not_called()
+
+    def test_stale_legacy_manifest_does_not_complete_release(self):
+        self.manifests[self.source + '?legacy=1'] = {**self.app, 'version': '1.1.0'}
+        self.assertFalse(self.adapter.call('check', 'verify')['done'])
+        with self.assertRaisesRegex(ValueError, '清单尚未显示'):
+            self.adapter.call('run', 'verify')
+        self.client.sync_to.assert_called_once()
+
+    def test_mismatched_manifest_notes_fail_verification(self):
+        self.app['versions'][0]['localizedDescription'] = '错误的日志'
+        with self.assertRaisesRegex(ValueError, '日志.*不一致'):
+            self.adapter.call('check', 'verify')
+
+    def test_failed_sync_is_reported_without_retrying_other_subscriptions(self):
+        self.client.sync_to.side_effect = RuntimeError('upstream unavailable')
+        with self.assertRaisesRegex(RuntimeError, 'upstream unavailable'):
+            self.adapter.call('run', 'verify')
+        self.client.sync_to.assert_called_once_with('signos', self.download)
+        self.assertEqual(self.reads, [])
+
+    def test_ambiguous_subscription_does_not_sync(self):
+        self.client.state.return_value['entries'].append({**self.entry, 'id': 'duplicate'})
+        with self.assertRaisesRegex(ValueError, '唯一确认'):
+            self.adapter.call('run', 'verify')
+        self.client.sync_to.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

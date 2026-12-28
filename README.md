@@ -373,8 +373,9 @@ python3 scripts/test_download_manager_simulator.py <SIMULATOR_UDID>
 3. 将冻结提交推至 `main`，验证标签指向同一提交。协调器通过本机已授权的 `gh release create --verify-tag`
    上传未分发签名的 `SignOs.ipa`、`build-metadata.json`、`SHA256SUMS`，下载回验原始附件和中文日志。
    已发布标签不可移动，不覆盖已有附件。普通 CI 产物不参与发布。
-4. 对同一份本机 IPA 执行 OTA 计划检查、签名、固定渠道更新及完整下载回验，保留共同凭证。
-   旧的 Update Repository 工作流跳过 SignOs，现有软件源继续读取 GitHub Release。
+4. 对同一份本机 IPA 执行 OTA 计划检查、签名、固定渠道更新及完整下载回验。
+5. GitHub Release 与 OTA 回验均通过后，协调器立即同步 Yao App Source 中已有的 SignOs 订阅。
+   普通和兼容清单都显示本批版本、构建号、附件及中文日志后，保存共同发布凭证。
 
 After pulling a change to `.gitmodules`, run `git submodule sync --recursive`
 before updating submodules. Zsign is pinned to the project-maintained fork for
@@ -459,15 +460,14 @@ the shared signing materials without copying them into the project.
 The local launch agent is `local.ios-adhoc-ota.signos`.
 
 The batch coordinator uses the skill's `release_ipa.py` with the private configuration,
-the exact frozen commit's verified CI IPA, and its actual version/build number; run `--plan` before publishing. The publisher
+the verified IPA built locally from the frozen commit, and its actual version and build number. The publisher runs `--plan` before publishing,
 verifies signing, stages versioned resources, checks HTTPS downloads, and then
 switches the fixed `current` entry.
 
-默认代码交付不发布 App；用户明确要求发布时，所属批次须通过上文的 GitHub Actions
-构建检查，并按标签发布新版到 GitHub Release。已获授权的 App 发布同时更新 OTA：
-由协调负责人使用同一已验证构建产物和现有私有配置发布正式
-Ad Hoc 签名 IPA，保持两者版本一致、构建号递增，无须逐次询问。GitHub Release 和 OTA
-均验收成功才算交付完成，最终回复须附上可点击的固定 OTA 安装页链接和实际版本、构建号。
+默认代码交付不发布 App。用户明确要求发布后，协调器在本机完成正式构建，用同一份
+已验证产物发布 GitHub Release 和 Ad Hoc 签名 IPA，保持两者版本一致、构建号递增。
+两处回验通过后立即同步现有 SignOs 软件源订阅并校验公开清单。最终回复须附上可点击的固定
+OTA 安装页链接和实际版本、构建号。
 固定安装页为 `https://192.168.123.79:8769/channels/signos/current/install.html`；
 每次发布交付前从私有配置和在线探针核对当前地址及版本。
 

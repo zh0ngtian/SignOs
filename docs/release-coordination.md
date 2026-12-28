@@ -12,9 +12,9 @@
   均只对服务用户开放，无公共监听端口。项目配置：`projects/signos-production.json`。
 - 安装模式：读取上述目录的 `installation.json` 与 `launchctl print`；LaunchAgent 表示
   登录后启动，LaunchDaemon 表示登录前开机启动。不把两者混称。
-- SignOs 作用域：`zh0ngtian/SignOs`、`com.signos.app`、`production`；GitHub Release 和
-  现有固定 OTA 渠道共同构成这个 App 批次的完成条件。其他项目独立作用域可并行；共用
-  Mac 或只读签名证书不导致串行。
+- SignOs 发布作用域为 `zh0ngtian/SignOs`、`com.signos.app` 和 `production`。GitHub Release 与
+  固定 OTA 均通过后立即同步 Yao App Source 的 SignOs 订阅。三处通过才完成 App 批次。
+  其他独立作用域可并行，共用 Mac 或只读签名证书时也可并行。
 - 纯服务任务按实际服务 / 环境使用独立配置与适配器；本次只接入 SignOs App 发包，
   未自动接入软件源 Worker 或其他服务的部署。当前队列可在同一发布主机上经 SSH 使用，
   不支持每机各持本地队列，也不公开远程 HTTP API。
@@ -64,7 +64,7 @@ SignOs 发布任务的就绪验证 JSON 必须同时提供 releaseNotes。每个
 
 通用协调器的冻结清单只保存固定公开字段，SignOs prepare 因此生成项目专用的 .release-notes.json，记录批次、已分配版本/构建号与任务 ID、SHA、公开变更说明，由正常 freeze 一并提交。本机冻结构建校验该文件与 .release-batch.json 的批次、版本及任务身份一致，build-metadata.json 保存 releaseNotesSha256，本机产物包含 release-notes.json。标签发布复验文件散列；适配器还核对产物日志与冻结工作树文件完全相同。
 
-GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正文另附中文安装及校验说明，现有软件源继续从 Release 同步。发布验收检查实际 GitHub 正文与 OTA notes，IPA 校验缓存不能绕过日志检查。恢复已有 OTA 暂存包时，在激活固定渠道前检查日志，错误暂存包及证据保留，按既有修复流程处理。
+GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正文另附中文安装及校验说明。发布验收检查实际 GitHub 正文、OTA notes 和软件源当前版本的中文日志，IPA 校验缓存不能绕过日志检查。恢复已有 OTA 暂存包时，在激活固定渠道前检查日志，错误暂存包及证据保留，按既有修复流程处理。
 
 修改后的本地必要验证包含 python3 -B -m unittest discover -s Tests -p 'test_release_notes.py'；prepare 也会自动运行它。完整设计与验证范围见 [中文更新日志契约](plans/chinese-release-notes.md)。
 
@@ -80,10 +80,12 @@ GitHub Release 与 OTA 共用同一中文变更日志渲染函数；GitHub 正�
 | build | 核对干净的冻结工作树，运行本机无签名 Release 构建。验证版本、身份、批次与中文日志，排除 __MACOSX 元数据并执行 OTA --plan 预检，保留 local-release 目录和 SHA-256，再推进 main |
 | github | 核对不可移动的远端标签，用本机 gh 发布，下载回验同一份 IPA、元数据和原始 SHA256SUMS |
 | ota | 对同一本机 IPA 先执行 `--plan`，保留签名输入来源，复用私有配置与兼容基线，完整 HTTPS GET 和独立验签 |
-| verify | 共同凭证关联冻结 SHA、本机元数据、Release、签名前后散列和固定入口，全部通过才完成 |
+| verify | GitHub 和 OTA 回验通过后立即同步软件源。共同凭证关联冻结 SHA、本机元数据、Release、签名前后散列、固定入口和软件源清单 |
 
 日常验证在本机完成，GitHub Actions 构建和回归只保留手动入口。冻结提交和标签发布由本机协调器串行处理，不等待云端机器。
 构建中断保留诊断，已验证的本机包可按批次重新核对，缺失或损坏时不借用其他批次产物。
+
+发布协调器读取本机软件源管理配置 `~/.config/signos-source-aggregator/credentials.json`，定位现有的正式 SignOs GitHub 订阅并触发单项同步。协调器以客户端 User-Agent 读取公开普通清单和兼容清单，校验当前条目的版本、构建号、附件地址、大小和中文日志。软件源链接指向已做完整散列回验的 GitHub IPA。清单已对齐时直接记录验收结果。同步失败时保留 GitHub 和 OTA 已发布内容，报告软件源阶段的失败原因。
 
 ## 恢复与完成
 
@@ -142,7 +144,7 @@ CLI 下载若短暂返回 `release not found`，最多尝试三次，间隔 1、
 协调器的并发、有限窗口、锁代次隔离、冻结后新任务、冲突保留、响应丢失恢复与服务
 重启回归位于独立仓库。SignOs 适配器回归位于 `Tests/test_signos_release_adapter.py`；
 既有发布产物及附件回归继续运行。明确要求发布的批次必须通过一次
-正式 main 构建与 GitHub Release / OTA 全链路验收后才算发布交付完成；实际结果另存发布凭证。
+正式 main 构建与 GitHub Release、OTA 和软件源全链路验收后才算发布交付完成；实际结果另存发布凭证。
 用户 App 的签名完成仍不等于真机安装完成，真机覆盖与数据保留不由协调器验收替代。
 
 ## 本机部署核验（2026-10-13）

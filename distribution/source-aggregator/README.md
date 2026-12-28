@@ -64,6 +64,8 @@ GitHub 订阅的公开清单、兼容清单和管理接口优先使用各版本�
 
 SignOs 原订阅已就地从 `ipa-archive` 切换到正式仓库，当前版本为 1.0.11（12）；保留订阅 ID、旧客户端默认标记和原 1.0.10 签名包历史。正式仓库的 IPA 未经分发签名，安装前由客户端签名。其他三个仓库订阅已核对最新匹配附件，哔哩哔哩的配置、当前包和历史均保持原样。普通/兼容清单、图标 HTTPS 接口与 SignOs 全包 SHA-256 验收见 [记录](../../docs/plans/evidence/repository-subscriptions-20261011.json)。固定本地 OTA 渠道独立于正式仓库订阅。
 
+SignOs 正式发布会在 GitHub Release 与固定 OTA 回验通过后，通过[发布协调器](../../docs/release-coordination.md#批次与适配器)立即同步此订阅。发布者使用已有管理配置执行单项同步，普通客户端下拉可直接取得同步后的清单。
+
 博物女神的持续订阅已于 2026-10-11 从迁移归档切换到公开仓库
 `zh0ngtian/DailyMusuem`，当时的 tag 前缀为 `build-`，附件精确匹配
 `MuseumMuse-unsigned.ipa`，包含预发布，保持启用。现有每小时 Cron 继续检查

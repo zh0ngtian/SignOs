@@ -17,6 +17,7 @@ import zipfile
 import uuid
 
 from check_release_batch import validate as validate_batch
+from cloud_source import Client as SourceClient, credentials as source_credentials
 from prepare_github_release import prepare_release
 from release_notes import task_notes, make_notes, load_notes, changelog, verify_log
 
@@ -344,15 +345,87 @@ class Adapter:
             result=json.loads(self.cmd(args));atomic(self.artifacts/'ota-publication.json',result)
         return {'done':True}
 
+    def source_subscription(self):
+        client = SourceClient(source_credentials())
+        catalog = client.state()
+        matches = [
+            entry for entry in catalog['entries']
+            if entry.get('published') and (entry.get('presentation') or {}).get('legacyDefault')
+            and entry['config'].get('kind') == 'github'
+            and entry['config'].get('repository', '').lower() == self.repository.lower()
+            and entry['config'].get('assetPattern') == 'SignOs.ipa'
+        ]
+        if catalog['settings']['id'] != 'yao' or len(matches) != 1:
+            raise ValueError('无法唯一确认 Yao App Source 中已发布的 SignOs 订阅')
+        return client, matches[0]
+
+    def source_download(self):
+        return f'https://github.com/{self.repository}/releases/download/{self.tag()}/SignOs.ipa'
+
+    def source_receipt(self, client, entry_id, github):
+        frozen = self.frozen()
+        build = self.data['results']['build']
+        if build['sha256'] != github['sha256'] or build['commit'] != frozen['sha']:
+            raise ValueError('软件源待校验附件与本机发布记录不一致')
+        source_url = client.url + '/sources/yao.json'
+        download = self.source_download()
+        notes = self.release_notes()
+        expected = (frozen['version'], frozen['buildNumber'], download, build['size'])
+        for url in (source_url, source_url + '?legacy=1'):
+            request = urllib.request.Request(
+                url, headers={'User-Agent': 'SignOs-App/1', 'Cache-Control': 'no-cache'})
+            with urllib.request.urlopen(request, timeout=20) as response:
+                document = json.load(response)
+            app = next((item for item in document['apps'] if item.get('appID') == entry_id), None)
+            if not app or app.get('bundleIdentifier') != 'com.signos.app':
+                return None
+            head = next(iter(app.get('versions') or []), {})
+            for item in (app, head):
+                if tuple(item.get(k) for k in ('version','buildVersion','downloadURL','size')) != expected:
+                    return None
+                if item.get('sha256', github['sha256']) != github['sha256']:
+                    raise ValueError('软件源记录的 IPA SHA-256 与 GitHub 附件不一致')
+            verify_log(app.get('versionDescription'), notes)
+            verify_log(head.get('localizedDescription'), notes)
+        return {'sourceURL': source_url, 'legacyURL': source_url + '?legacy=1',
+                'subscriptionId': entry_id, 'version': frozen['version'], 'buildNumber': frozen['buildNumber'],
+                'downloadURL': download, 'sha256': github['sha256'], 'size': build['size']}
+
     def check_verify(self):
-        github=self.check_github();ota=self.check_ota()
-        if not github['done'] or not ota['done']:return {'done':False}
-        return {'done':True,'result':{'github':github['result'],'ota':ota['result'],'httpsFullDownloadVerified':True}}
+        github = self.check_github()
+        ota = self.check_ota()
+        if not github['done'] or not ota['done']:
+            return {'done': False}
+        client, entry = self.source_subscription()
+        source = self.source_receipt(client, entry['id'], github['result'])
+        if source is None:
+            return {'done': False}
+        return {'done': True, 'result': {'github': github['result'], 'ota': ota['result'],
+                                        'source': source, 'httpsFullDownloadVerified': True}}
+
+    def run_verify(self):
+        github = self.check_github()
+        if not github['done'] or not self.check_ota()['done']:
+            raise ValueError('同步软件源前须完成 GitHub Release 和固定 OTA 回验')
+        client, entry = self.source_subscription()
+        download = self.source_download()
+        if (entry.get('current') or {}).get('downloadURL') != download:
+            if entry['config'].get('paused'):
+                raise ValueError('SignOs 软件源订阅已暂停，请确认订阅状态')
+            self.progress('verify', status='syncing-source', tag=self.tag())
+            client.sync_to(entry['id'], download)
+        # A source response can lag the management API after synchronization.
+        self.progress('verify', status='checking-source', tag=self.tag())
+        for attempt in range(5):
+            if self.source_receipt(client, entry['id'], github['result']) is not None:
+                return {'done': True}
+            if attempt < 4:
+                time.sleep(2 ** attempt)
+        raise ValueError('Yao App Source 的公开清单尚未显示本批发布版本')
 
     def call(self,action,phase):
         if phase=='prepare':return self.prepare()
         fn=getattr(self,('check_' if action=='check' else 'run_')+phase,None)
-        if not fn and action=='run' and phase=='verify':return self.check_verify()
         if not fn:raise ValueError('Unsupported adapter phase')
         return fn()
 
