@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "60e74aa3-0d6b-4edc-b4cc-b0ac524acb16",
+  "batchId": "dd6a470e-34d1-4bd2-96cd-df5ea43fa584",
   "language": "zh-Hans",
-  "version": "1.1.30",
-  "buildNumber": "52",
+  "version": "1.1.31",
+  "buildNumber": "53",
   "tasks": [
     {
-      "id": "signos-lockdown-021c745",
-      "sha": "021c745392f8b19cbd2adb958d343ec6ea9a32c3",
+      "id": "signos-source-signing-choice-f707fa5",
+      "sha": "f707fa505dea3c6da73d55726dffc1a2acf07061",
       "changes": [
-        "修复选择 Lockdown 配对文件后缺少明确反馈的问题。系统提供文件副本后，导入成功或失败都会弹窗提示。",
-        "保存前检查 Lockdown 文件格式。误选普通 plist 或 Remote 配对文件时保留已有配对。",
-        "在免 VPN 直连设置中新增配对文件生成指南，介绍电脑端导出、传回手机、导入和测试直连的步骤。"
+        "从软件源获取新应用时，Apple 账号个人签名和本地 P12 证书均可用即可选择签名方式。只有一种可用时直接使用。暂停后继续下载会沿用本次选择。",
+        "修复免 VPN 直连中热点助手运行后仍提示未完成的问题。显示快捷指令回传的实际错误，并等待系统准备好热点直连地址。",
+        "正式发布后自动同步 Yao App Source 的 SignOs 条目，并核对客户端软件源的版本、构建号和中文更新日志。"
       ]
     }
   ]
