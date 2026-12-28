@@ -155,10 +155,9 @@ xcrun swiftc -swift-version 6 -warnings-as-errors \
 ## Install
 
 Download `SignOs.ipa` from [Releases](../../releases/latest) and sign
-it with SideStore, Sideloadly, AltStore, TrollStore or SignOs itself. New commits
-are build-checked by [iOS Build Check](../../actions/workflows/ios-build.yml).
-CI success means the iOS Release build compiled and linked; functionality is verified
-locally for each change. GitHub Release packages require separate signing before installation.
+it with SideStore, Sideloadly, AltStore, TrollStore or SignOs itself. Changes are verified locally.
+[iOS Build Check](../../actions/workflows/ios-build.yml) runs only on manual request.
+GitHub Release packages require separate signing before installation.
 `app-repo.json` describes the upstream public 1.0.0 channel and is not updated
 by this build-check workflow.
 
@@ -245,30 +244,26 @@ SignOs 使用 `signos-production` 配置，适配器为 `scripts/signos_release_
 
 ### GitHub Actions 构建检查
 
-[工作流](.github/workflows/ios-build.yml) 在涉及客户端的 `main` push 和面向 `main` 的 PR
-时自动运行，另保留手动构建。协调器冻结提交跳过云端构建，标签不触发 Actions 发布。自动触发路径覆盖 `Feather/`、Xcode
-工程与配置、本地 Swift 包源码与清单、子模块引用与配置、`Makefile`、许可证资源配置、
-Swift 回归、客户端构建、发布脚本及对应回归、模拟器回归脚本和构建工作流自身；纯服务、文档、规则和其他
-非客户端改动跳过自动构建。
-路径过滤不影响手动构建。使用 `macos-26` 与 Xcode 26+，递归检出子模块，
-检查 Xcode 和 iOS SDK 后，仅执行一次 `generic/platform=iOS` 的 Release 构建，
-设置 `CODE_SIGNING_ALLOWED=NO` 并锁定 `Package.resolved` 的依赖版本。PR 和其他分支的手动构建以编译、链接成功为准；
-`main` push 与 `main` 手动构建还会打包、校验 IPA 并保留检查产物。正式发布独立使用本机冻结构建。
-日常 push / PR 和手动构建不运行 Swift / Python 回归，不启动、安装或运行模拟器。
-`main` 构建使用 `--package-ipa` 模式，上传 `SignOs-ci-<commit>`，包含 IPA 和构建元数据。产物
-保留 14 天；其他构建不打包或上传成功产物。失败时尝试上传构建日志与 Xcode result bundle，
-保留 7 天。
-流水线不依赖私有 `TLS_DIR` 或分发签名材料。**CI 成功不能替代功能验收**；功能按改动范围
-在本地完成回归与运行验收；`main` 构建还证明 IPA 身份与完整性校验通过。
-此前一次模拟器回归耗时 8 分 16 秒，精简后省去这一段；
-依赖下载和 Release 编译仍需时间，实际节省量以运行结果为准。
+日常交付在本机验证，正式发布使用本机冻结构建。分支推送、PR、冻结提交和标签均不会自动触发远程构建。
+需要远程检查时，在 GitHub 的 [iOS Build Check](../../actions/workflows/ios-build.yml) 页面选择
+**Run workflow**，选定分支后运行。[工作流](.github/workflows/ios-build.yml) 只接受 `workflow_dispatch`。
 
-本地复现流水线构建步骤：
+工作流使用 `macos-26` 与 Xcode 26+，递归检出子模块，检查 Xcode 和 iOS SDK，
+按 `Package.resolved` 锁定依赖，执行一次 `generic/platform=iOS` 的 Release 构建。
+构建设置 `CODE_SIGNING_ALLOWED=NO`，无需私有 `TLS_DIR` 或分发签名材料。
+
+- `main` 使用 `--package-ipa` 打包并校验 IPA，上传包含 IPA 和构建元数据的 `SignOs-ci-<commit>`，保留 14 天，仅供检查。
+- 其他分支只编译和链接，不上传成功产物。
+- 构建失败时尝试上传构建日志和 Xcode result bundle，保留 7 天。
+
+构建工作流不运行回归或模拟器。功能按改动范围在本地完成回归与运行验收。
+
+本地复现 `main` 的构建和打包步骤时可运行以下命令。仅检查编译和链接时，去掉 `--package-ipa`。
 
 ```sh
 git submodule sync --recursive
 git submodule update --init --recursive
-bash scripts/check_ios_build.sh "$(mktemp -d /tmp/signos-ios-build.XXXXXX)"
+bash scripts/check_ios_build.sh "$(mktemp -d /tmp/signos-ios-build.XXXXXX)" --package-ipa
 ```
 
 ### 手动按需完整回归

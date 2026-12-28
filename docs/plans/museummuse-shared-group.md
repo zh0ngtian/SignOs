@@ -14,7 +14,7 @@
 
 ## 验证
 
-`MuseumMuseSigningRegression` 覆盖实际 unsigned 输入形态、多组描述文件、原始组与既有组保留、两目标同步、描述文件和自定义权限拒绝、签名后授权或运行字段不符、缺少 Widget 和其他 App 隔离。已接入手动 `Full iOS Regression`，日常 CI 仍只构建。
+`MuseumMuseSigningRegression` 覆盖实际 unsigned 输入形态、多组描述文件、原始组与既有组保留、两目标同步、描述文件和自定义权限拒绝、签名后授权或运行字段不符、缺少 Widget 和其他 App 隔离。已接入仅手动触发的 `Full iOS Regression`。
 
 2026-10-20 本地验证：签名适配回归、6 项安装状态回归、14 项适配器回归、7 项产物回归、7 项附件回归和 13 项中文日志回归通过；SignOs Release 设备构建通过。用固定版本的同一 Zsign 库重签实际博物女神 1.1.4 GitHub 包，确认两个目标运行组已对齐、实际签名权限与原手机 SignOs 产物完全相同。
 
