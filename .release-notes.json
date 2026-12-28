@@ -1,17 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "dd6a470e-34d1-4bd2-96cd-df5ea43fa584",
+  "batchId": "4ccab7ee-b5e1-4719-b76e-889f98a97a3a",
   "language": "zh-Hans",
-  "version": "1.1.31",
-  "buildNumber": "53",
+  "version": "1.1.32",
+  "buildNumber": "54",
   "tasks": [
     {
-      "id": "signos-source-signing-choice-f707fa5",
-      "sha": "f707fa505dea3c6da73d55726dffc1a2acf07061",
+      "id": "signos-hotspot-shortcut-084d3d4",
+      "sha": "084d3d42e91ebe2cc1315d59de2a4d2e53707d30",
       "changes": [
-        "从软件源获取新应用时，Apple 账号个人签名和本地 P12 证书均可用即可选择签名方式。只有一种可用时直接使用。暂停后继续下载会沿用本次选择。",
-        "修复免 VPN 直连中热点助手运行后仍提示未完成的问题。显示快捷指令回传的实际错误，并等待系统准备好热点直连地址。",
-        "正式发布后自动同步 Yao App Source 的 SignOs 条目，并核对客户端软件源的版本、构建号和中文更新日志。"
+        "修复「SignOs 热点助手」提示「请为此操作中的每个参数选取值」的问题。更新内置快捷指令，修正开启、关闭和重启热点时的条件与操作参数。",
+        "已添加过旧版热点助手的用户，请在「快捷指令」中将旧副本改名，再从应用的「免 VPN 直连」设置获取并添加新版，保留「SignOs 热点助手」名称。"
       ]
     }
   ]
