@@ -28,35 +28,55 @@ impl std::fmt::Display for Message {
 }
 
 #[derive(Debug)]
-struct CertificateRequestFailure(Option<i64>);
+enum DeveloperRequestFailure {
+    Certificate(Option<i64>),
+    RegisterAppId(Option<i64>),
+}
 
-impl CertificateRequestFailure {
-    fn with_context(error: Report) -> Report {
-        let code = error.iter_reports().find_map(|node| {
+impl DeveloperRequestFailure {
+    fn developer_code(error: &Report) -> Option<i64> {
+        error.iter_reports().find_map(|node| {
             match node.downcast_current_context::<SideloadError>() {
                 Some(SideloadError::DeveloperError(code, _)) => Some(*code),
                 _ => None,
             }
-        });
-        error.context(Self(code)).into()
+        })
+    }
+
+    fn certificate(error: Report) -> Report {
+        let code = Self::developer_code(&error);
+        error.context(Self::Certificate(code)).into()
+    }
+
+    fn register_app_id(error: Report) -> Report {
+        let code = Self::developer_code(&error);
+        error.context(Self::RegisterAppId(code)).into()
     }
 }
 
-impl std::fmt::Display for CertificateRequestFailure {
+impl std::fmt::Display for DeveloperRequestFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
+        match self {
             // The pinned signing library identifies this Apple code as the certificate limit.
-            Some(7460) => {
+            Self::Certificate(Some(7460)) => {
                 f.write_str("此团队的开发证书已达到上限（Apple 7460）。已有证书未被吊销。")
             }
-            Some(code) => write!(f, "读取或申请开发证书失败（Apple 错误码 {code}）。"),
-            None => f.write_str("无法读取或申请开发证书。请检查网络和所选开发者团队后重试。"),
+            Self::Certificate(Some(code)) => write!(f, "读取或申请开发证书失败（Apple 错误码 {code}）。"),
+            Self::Certificate(None) => f.write_str("无法读取或申请开发证书。请检查网络和所选开发者团队后重试。"),
+            Self::RegisterAppId(Some(9401)) => f.write_str(
+                "此 Bundle ID 无法在所选团队注册（Apple 9401）。如需独立安装，请在软件源的「本机 Bundle ID」设置可用标识符。",
+            ),
+            Self::RegisterAppId(Some(9416)) => {
+                f.write_str("Apple 拒绝了 App ID 的注册名称（Apple 9416）。")
+            }
+            Self::RegisterAppId(Some(code)) => write!(f, "注册 App ID 失败（Apple 错误码 {code}）。"),
+            Self::RegisterAppId(None) => f.write_str("无法注册 App ID。请检查网络和所选开发者团队后重试。"),
         }
     }
 }
 
 fn public_error(error: &Report) -> String {
-    if let Some(failure) = error.downcast_current_context::<CertificateRequestFailure>() {
+    if let Some(failure) = error.downcast_current_context::<DeveloperRequestFailure>() {
         return failure.to_string();
     }
     error
@@ -215,7 +235,7 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
             &MaxCertsBehavior::<MaxCertsCallbackBox>::Error,
         )
         .await
-        .map_err(CertificateRequestFailure::with_context)?;
+        .map_err(DeveloperRequestFailure::certificate)?;
         result["certificate"] = json!(BASE64_STANDARD.encode(cert.certificate.to_der()?));
         result["p12"] = json!(
             BASE64_STANDARD.encode(
@@ -230,9 +250,7 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
         None if op == "prepare" => dev
             .add_app_id(team, field(q, "name")?, bundle, None)
             .await
-            .context(Message(
-                "注册失败，请在软件源的本机 Bundle ID 中配置可用标识符",
-            ))?,
+            .map_err(DeveloperRequestFailure::register_app_id)?,
         _ => bail!(Message("团队中没有此 App ID，需完整重签")),
     };
     let p = dev
@@ -394,7 +412,7 @@ mod tests {
     #[test]
     fn certificate_failures_distinguish_quota_and_non_quota_errors_without_exposing_details() {
         let developer_error = |code| {
-            CertificateRequestFailure::with_context(
+            DeveloperRequestFailure::certificate(
                 report!(SideloadError::DeveloperError(
                     code,
                     "fixture-sensitive-response".into()
@@ -408,7 +426,7 @@ mod tests {
         assert!(quota.contains("已达到上限") && quota.contains("7460"));
         let rejected = public_error(&developer_error(1234));
         assert!(rejected.contains("1234") && !rejected.contains("上限"));
-        let unavailable = public_error(&CertificateRequestFailure::with_context(report!(
+        let unavailable = public_error(&DeveloperRequestFailure::certificate(report!(
             "fixture-sensitive-network-error"
         )));
         assert!(!unavailable.contains("上限"));
@@ -416,6 +434,35 @@ mod tests {
             [quota, rejected, unavailable]
                 .iter()
                 .all(|message| !message.contains("fixture-sensitive"))
+        );
+    }
+
+    #[test]
+    fn app_id_registration_errors_only_suggest_a_new_identifier_when_unavailable() {
+        let message = |code| {
+            public_error(&DeveloperRequestFailure::register_app_id(
+                report!(SideloadError::DeveloperError(
+                    code,
+                    "private response".into()
+                ))
+                .context("private request")
+                .into(),
+            ))
+        };
+        let conflict = message(9401);
+        assert!(conflict.contains("9401") && conflict.contains("本机 Bundle ID"));
+        let invalid_name = message(9416);
+        assert!(invalid_name.contains("9416") && invalid_name.contains("注册名称"));
+        let other = message(1234);
+        assert!(other.contains("1234") && !other.contains("本机 Bundle ID"));
+        let connection = public_error(&DeveloperRequestFailure::register_app_id(report!(
+            "private network error"
+        )));
+        assert!(connection.contains("检查网络") && !connection.contains("本机 Bundle ID"));
+        assert!(
+            [conflict, invalid_name, other, connection]
+                .iter()
+                .all(|message| !message.contains("private"))
         );
     }
 
