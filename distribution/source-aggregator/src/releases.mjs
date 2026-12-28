@@ -2,6 +2,37 @@ import { SourceError } from './errors.mjs';
 import { glob, publicURL, tagPrefixes } from './urls.mjs';
 import { githubHeaders, privateRepository } from './github-assets.mjs';
 
+// Match the whole tag, including optional project/platform prefixes. Require
+// a v or a dotted core so an isolated build number is not a release version.
+export function versionFromTag(tag) {
+  if (typeof tag !== 'string') return null;
+  const candidate = tag.replace(/^(?:[a-z][a-z0-9]*[-_/])*?(?=v?\d)/i, '');
+  if (!/^v?\d+\./i.test(candidate) && !/^v\d/i.test(candidate)) return null;
+  const version = candidate.replace(/^v/i, '');
+  return /^\d+(?:\.\d+)*(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i.test(version) ? version : null;
+}
+
+// Older history imports have a GitHub-verified asset URL and digest but no tag.
+function importedTag(record) {
+  if (!record.sha256) return null;
+  const match = /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/([^?#]+)\/[^/?#]+$/.exec(record.downloadURL);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return null; }
+}
+
+// Derive the source version at read time. Keep inspection data, fingerprints
+// and signed backups in their original IPA form, including on existing entries.
+export function sourceEntry(entry) {
+  if (entry.config.kind !== 'github') return entry;
+  const resolve = record => {
+    if (!record) return record;
+    const version = versionFromTag(record.tag ?? importedTag(record));
+    if (!version || version === record.metadata.version) return record;
+    return { ...record, metadata: { ...record.metadata, version } };
+  };
+  return { ...entry, current: resolve(entry.current), history: entry.history.map(resolve) };
+}
+
 export async function releaseCandidates(config, env, cache, transport = fetch) {
   const prefixes = tagPrefixes(config.tagPrefix);
   // Cache a bounded complete release listing, shared by subscriptions to this repo.

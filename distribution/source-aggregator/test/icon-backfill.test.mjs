@@ -38,6 +38,12 @@ test('An unchanged GitHub IPA refreshes notes and backfills its icon without dup
     assert.equal(data.entries[0].history.length, 1);
     assert.equal(data.entries[0].current.sha256, 'a'.repeat(64));
     assert.equal(data.entries[0].current.notes, releaseNotes);
+    assert.equal(data.entries[0].current.tag, 'v1');
+    assert.equal(data.entries[0].current.metadata.version, '1.2.3');
+    data.entries[0].presentation = { legacyDefault: true };
+    const app = catalog.publicDocument('https://source.example', true).apps[0];
+    assert.equal(app.version, '1');
+    assert.deepEqual(app.versions.map(v => v.version), ['1', '1.2.3']);
     assert.equal(data.entries[0].history[0].notes, '旧版更新说明');
     assert.equal(data.entries[0].current.inspection.iconExtractionVersion, 1);
     assert.match(catalog.publicDocument('https://source.example').apps[0].iconURL, /\/app-icons\/[a-f0-9]{64}\.png$/);

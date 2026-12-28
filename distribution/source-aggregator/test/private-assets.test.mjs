@@ -192,11 +192,17 @@ test('Worker publishes a private IPA through an anonymous, bounded download rout
     const created = await call('/api/entries', 'POST', { revision: 0, config: { kind: 'github', repository: 'owner/private', assetPattern: 'App.ipa' } });
     const id = created.entry.id;
     const ready = await waitFor(id, 'ready');
+    assert.equal(ready.entries[0].current.metadata.version, '1');
+    assert.equal(ready.entries[0].current.inspection.metadata.version, '1.2.3');
     const path = `/downloads/${id}/1/App.ipa`;
     assert.equal((await mf.dispatchFetch(`https://source.example${path}`)).status, 404, 'unconfirmed entries are never downloadable');
-    await call(`/api/entries/${id}/confirm`, 'POST', { revision: ready.revision });
+    const confirmed = await call(`/api/entries/${id}/confirm`, 'POST', { revision: ready.revision });
+    assert.equal(confirmed.entry.current.metadata.version, '1');
+    assert.equal((await call('/api/export')).entries[0].current.metadata.version, '1.2.3');
     const source = await (await mf.dispatchFetch('https://source.example/source.json')).json();
     const downloadURL = source.apps[0].downloadURL;
+    assert.equal(source.apps[0].version, '1');
+    assert.equal(source.apps[0].buildVersion, '42');
     assert.equal(downloadURL, `https://source.example${path}`);
     assert.equal(JSON.stringify(source).includes('signature='), false);
     assert.equal((await mf.dispatchFetch('https://source.example/api/catalog')).status, 401, 'management still requires a Token');
@@ -255,6 +261,8 @@ test('Worker publishes a private IPA through an anonymous, bounded download rout
     assert.equal(imported.entries[0].history[1].privateAsset.id, 4, 'private historical URLs are resolved and inspected with authentication');
     assert.equal((await mf.dispatchFetch(`https://source.example/downloads/${id}/4/App.ipa`)).status, 200);
     const retainedVersions = (await call('/source.json')).apps[0].versions;
+    assert.deepEqual(retainedVersions.map(v => v.version), ['2', '1', '4']);
+    assert.deepEqual(imported.entries[0].history.map(v => v.metadata.version), ['1', '4']);
     latest = 3; unavailable = true;
     await call(`/api/entries/${id}/sync`, 'POST', {});
     const failed = await waitFor(id, 'failed');

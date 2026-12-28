@@ -3,7 +3,7 @@ import { parseIPA } from './ipa.mjs';
 import { checkIPAExists } from './availability.mjs';
 import { SourceError, errorData, json } from './errors.mjs';
 import { subscription, publicURL } from './urls.mjs';
-import { releaseCandidates, chooseCandidate } from './releases.mjs';
+import { releaseCandidates, chooseCandidate, sourceEntry } from './releases.mjs';
 import decoderModule from '../vendor/lzfse/decoder.wasm';
 import { lzfseDecoder } from './lzfse.mjs';
 import { privateAssetTransport, privateAssetForURL, privateDownloadPath, downloadPrivateAsset } from './github-assets.mjs';
@@ -117,7 +117,7 @@ export class Catalog extends DurableObject {
       name: settings.name, identifier: settings.identifier, description: settings.description,
       subtitle: 'GitHub Release 与 IPA 聚合', sourceURL: `${origin}/sources/${settings.id}.json${legacyOnly ? '?legacy=1' : ''}`,
       iconURL, sourceicon: iconURL, news: [],
-      apps: this.data.entries.filter(e => e.published && e.current && (!legacyOnly || e.presentation?.legacyDefault === true)).map(entry => {
+      apps: this.data.entries.filter(e => e.published && e.current && (!legacyOnly || e.presentation?.legacyDefault === true)).map(sourceEntry).map(entry => {
         const current = entry.current;
         const version = v => ({ version: v.metadata.version, ...(v.metadata.buildVersion ? { buildVersion: v.metadata.buildVersion } : {}),
           date: v.date, localizedDescription: v.notes || '', downloadURL: v.privateAsset ? `${origin}${privateDownloadPath(entry.id, v.privateAsset)}` : v.downloadURL, size: v.inspection.fullBytes,
@@ -164,7 +164,7 @@ export class Catalog extends DurableObject {
       }
       if (!path.startsWith('/api/')) return json({ error: { code: 'NOT_FOUND', message: '接口不存在' } }, 404);
       if (!await this.authorized(request)) return json({ error: { code: 'UNAUTHORIZED', message: '管理 Token 无效或已撤销' } }, 401);
-      if (method === 'GET' && path === '/api/catalog') return json({ revision: this.data.revision, settings: this.data.settings, entries: this.data.entries, jobs: this.data.jobs });
+      if (method === 'GET' && path === '/api/catalog') return json({ revision: this.data.revision, settings: this.data.settings, entries: this.data.entries.map(sourceEntry), jobs: this.data.jobs });
       if (method === 'GET' && path === '/api/export') {
         // Metadata is included as evidence, but restore reparses it before publication.
         this.data.backupKey ??= crypto.randomUUID() + crypto.randomUUID();
@@ -192,11 +192,11 @@ export class Catalog extends DurableObject {
         if (body.metadata || body.current) throw new SourceError('MANUAL_METADATA_DISABLED', '应用元信息只能自动解析');
         const entry = { id: crypto.randomUUID(), revision: 1, config: subscription(body.config), published: false, current: null, history: [], status: 'pending', error: null, createdAt: now() };
         this.data.entries.push(entry); this.data.revision++; await this.save(); await this.schedule(entry);
-        return json({ entry, revision: this.data.revision }, 201);
+        return json({ entry: sourceEntry(entry), revision: this.data.revision }, 201);
       }
       if (match) {
         const entry = this.entry(match[1]);
-        if (match[2] === 'sync' && method === 'POST') { if (entry.config.kind === 'github') await this.ctx.storage.delete(`github:${entry.config.repository.toLowerCase()}`); await this.schedule(entry); return json({ entry, revision: this.data.revision }, 202); }
+        if (match[2] === 'sync' && method === 'POST') { if (entry.config.kind === 'github') await this.ctx.storage.delete(`github:${entry.config.repository.toLowerCase()}`); await this.schedule(entry); return json({ entry: sourceEntry(entry), revision: this.data.revision }, 202); }
         this.checkRevision(body);
         if (match[2] === 'presentation' && method === 'POST') {
           if (typeof body.developerName !== 'string' || body.developerName.length > 200 || typeof body.description !== 'string' || body.description.length > 4000) throw new SourceError('INVALID_SETTINGS', '展示信息无效');
@@ -222,13 +222,13 @@ export class Catalog extends DurableObject {
         if (match[2] === 'confirm' && method === 'POST') {
           if (!entry.current || entry.status !== 'ready') throw new SourceError('NOT_READY', '自动解析尚未成功，无法添加到公开软件源');
           entry.published = true; entry.status = 'succeeded'; this.data.revision++; await this.save();
-          return json({ entry, revision: this.data.revision });
+          return json({ entry: sourceEntry(entry), revision: this.data.revision });
         }
         if (!match[2] && method === 'PATCH') {
           if (body.metadata || body.current) throw new SourceError('MANUAL_METADATA_DISABLED', '应用元信息只能自动解析');
           entry.config = subscription(body.config); entry.revision++; entry.status = 'pending'; entry.error = null;
           this.data.revision++; await this.save(); await this.schedule(entry);
-          return json({ entry, revision: this.data.revision });
+          return json({ entry: sourceEntry(entry), revision: this.data.revision });
         }
       }
       if (path === '/api/sync' && method === 'POST') { await this.tick(); return json({ accepted: true }, 202); }
@@ -323,6 +323,7 @@ export class Catalog extends DurableObject {
           // a previously attested full-file digest.
           live.current.inspection = inspection;
           if (config.kind === 'github') {
+            live.current.tag = current.tag;
             live.current.notes = current.notes;
             if (candidate.privateAsset) live.current.privateAsset = candidate.privateAsset;
             else delete live.current.privateAsset;

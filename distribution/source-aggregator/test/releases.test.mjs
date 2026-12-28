@@ -1,7 +1,35 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { releaseCandidates, chooseCandidate } from '../src/releases.mjs';
+import { releaseCandidates, chooseCandidate, sourceEntry, versionFromTag } from '../src/releases.mjs';
 import { subscription } from '../src/urls.mjs';
+
+test('parses complete version tags without treating build IDs or malformed tags as versions', () => {
+  for (const [tag, version] of [
+    ['v1.98.26', '1.98.26'], ['V2', '2'], ['8.42.3', '8.42.3'],
+    ['u4-v2.6.2.7', '2.6.2.7'], ['upstream-8.42.0', '8.42.0'],
+    ['ios-v1.17-beta-build30', '1.17-beta-build30'], ['release/v2.0-rc.1+build.7', '2.0-rc.1+build.7'],
+  ]) assert.equal(versionFromTag(tag), version, tag);
+  for (const tag of [null, '', 'latest', 'build-next', 'build-c39c67baf6f9', 'build-123', '2026-12-24',
+    'v1..3', 'v1.2.', 'v1.2-rc..1', 'v1.2+', 'v1.2+bad+build', 'v1.2/file.ipa']) {
+    assert.equal(versionFromTag(tag), null, tag);
+  }
+});
+
+test('existing iCTRL records use each release tag while preserving the IPA and direct subscriptions', () => {
+  const metadata = { name: 'iCTRL', version: '1.0.0', buildVersion: '1' };
+  const record = tag => ({ tag, metadata, inspection: { metadata },
+    downloadURL: 'https://github.com/OpenMinis/iCTRL/releases/download/' + tag + '/iCTRL.ipa' });
+  const entry = { config: { kind: 'github' }, current: record('v1.98.26'),
+    history: [record('v1.98.16'), record('nightly')] };
+  const original = structuredClone(entry);
+  const result = sourceEntry(entry);
+  assert.deepEqual(result.current.metadata, { ...metadata, version: '1.98.26' });
+  assert.equal(result.current.inspection.metadata.version, '1.0.0');
+  assert.deepEqual(result.history.map(v => v.metadata.version), ['1.98.16', '1.0.0']);
+  assert.deepEqual(entry, original);
+  const direct = { ...entry, config: { kind: 'url', url: entry.current.downloadURL } };
+  assert.deepEqual(sourceEntry(direct), direct);
+});
 
 function release(id, tag, names, options = {}) {
   return {
