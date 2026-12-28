@@ -33,7 +33,8 @@ def build_workflow():
             if state is None:
                 action("delay", WFDelayTime=1)
             else:
-                action("personalhotspot.set", OnValue=state, operation="turn")
+                # Shortcuts displays “Turn” for the operation whose stored value is “set”.
+                action("personalhotspot.set", OnValue=state, operation="set")
         action("conditional", GroupingIdentifier=group, WFControlFlowMode=2)
 
     return dict(WFWorkflowActions=actions, WFWorkflowHasShortcutInputVariables=True,
