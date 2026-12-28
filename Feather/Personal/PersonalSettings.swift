@@ -135,6 +135,41 @@ struct DirectSettings: View {
 
     var body: some View {
         Section {
+            Toggle("蜂窝网络下调用热点助手", isOn: $assist)
+            Toggle("结束后提醒关闭热点", isOn: $reminder)
+            if let url = shareURL {
+                ShareLink(item: url) { Text("获取 SignOs 热点助手") }
+            }
+            Button("测试开启热点") {
+                run {
+                    try await direct.shortcut(.on)
+                    _ = try await direct.connect(interactive: false, afterHotspot: true)
+                }
+            }
+            Button("关闭热点") { run { try await direct.shortcut(.off) } }
+            Button("重启热点", role: .destructive) { restart = true }
+        } header: {
+            Text("个人热点")
+        } footer: {
+            Text("将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
+        }
+        .disabled(running)
+        .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {
+            Button("重启", role: .destructive) { run { try await direct.shortcut(.restart) } }
+        }
+        .task {
+            // Keep the packaged path ASCII for IPA tools and share the exact name used for callbacks.
+            guard let resource = Bundle.main.url(forResource: "SignOsHotspot", withExtension: "shortcut") else {
+                info = "未找到热点助手资源"
+                return
+            }
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(HotspotLink.name + ".shortcut")
+            do {
+                try Data(contentsOf: resource).write(to: url, options: .atomic)
+                shareURL = url
+            } catch { info = error.localizedDescription }
+        }
+        Section {
             LockdownPairingGuide()
             Button("导入 Lockdown 配对文件") { importing = true }
                 .sheet(isPresented: $importing) {
@@ -163,41 +198,6 @@ struct DirectSettings: View {
         .disabled(running)
         .confirmationDialog("仅移除单独导入的直连配对文件，原 VPN 配对文件会保留。", isPresented: $remove, titleVisibility: .visible) {
             Button("移除配对文件", role: .destructive) { run { try direct.removePair() } }
-        }
-        .task {
-            // Keep the packaged path ASCII for IPA tools and share the exact name used for callbacks.
-            guard let resource = Bundle.main.url(forResource: "SignOsHotspot", withExtension: "shortcut") else {
-                info = "未找到热点助手资源"
-                return
-            }
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(HotspotLink.name + ".shortcut")
-            do {
-                try Data(contentsOf: resource).write(to: url, options: .atomic)
-                shareURL = url
-            } catch { info = error.localizedDescription }
-        }
-        Section {
-            Toggle("蜂窝网络下调用热点助手", isOn: $assist)
-            Toggle("结束后提醒关闭热点", isOn: $reminder)
-            if let url = shareURL {
-                ShareLink(item: url) { Label("获取 SignOs 热点助手", systemImage: "square.and.arrow.up") }
-            }
-            Button("测试开启热点") {
-                run {
-                    try await direct.shortcut(.on)
-                    _ = try await direct.connect(interactive: false, afterHotspot: true)
-                }
-            }
-            Button("关闭热点") { run { try await direct.shortcut(.off) } }
-            Button("重启热点", role: .destructive) { restart = true }
-        } header: {
-            Text("个人热点")
-        } footer: {
-            Text("将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
-        }
-        .disabled(running)
-        .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {
-            Button("重启", role: .destructive) { run { try await direct.shortcut(.restart) } }
         }
     }
 
