@@ -61,6 +61,7 @@ struct ApplicationDetailView: View {
                     }
                     if let error = signer.installErrors[identifier] { Text(error).font(.footnote).foregroundStyle(.orange) }
                 }
+                PersonalActions(app: application.primary, id: identifier)
                 Section("更新设置") {
                     Toggle("自动更新", isOn: Binding(get: { AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier) }, set: {
                         AutoUpdateManager.shared.setAutoUpdate($0, for: identifier); ruleRevision += 1

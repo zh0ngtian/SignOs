@@ -419,7 +419,8 @@ final class AutoUpdateManager: ObservableObject {
 	func scheduleBackgroundRefresh() {
 		let request = BGAppRefreshTaskRequest(identifier: "\(Bundle.main.bundleIdentifier!).refresh")
 		request.earliestBeginDate = Date(timeIntervalSinceNow: 4 * 3600)
-		try? BGTaskScheduler.shared.submit(request)
+		do { try BGTaskScheduler.shared.submit(request) }
+        catch { ActivityLog.shared.log(.failed, app: "后台刷新", detail: error.localizedDescription) }
 	}
 
 	static func registerBackgroundRefresh() {
@@ -427,11 +428,13 @@ final class AutoUpdateManager: ObservableObject {
 			forTaskWithIdentifier: "\(Bundle.main.bundleIdentifier!).refresh",
 			using: nil
 		) { task in
-			Task { @MainActor in
-				await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, silent: true)
+			let work = Task { @MainActor in
+                let renewed = await PersonalSigning.shared.checkAutomatically()
+                if !Task.isCancelled { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, silent: true) }
 				AutoUpdateManager.shared.scheduleBackgroundRefresh()
-				task.setTaskCompleted(success: true)
-			}
+				task.setTaskCompleted(success: renewed && !Task.isCancelled)
+            }
+            task.expirationHandler = { work.cancel() }
 		}
 	}
 	#endif

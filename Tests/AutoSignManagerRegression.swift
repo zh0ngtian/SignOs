@@ -122,6 +122,24 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
     func archive() async throws -> URL { URL(fileURLWithPath: "/fixture.ipa") }
     static func finish() { let continuation = waiting; waiting = nil; continuation!.resume() }
 }
+@MainActor final class PersonalSigning {
+    static let shared = PersonalSigning()
+    func usesAccount(_ id: String) -> Bool { false }
+    func sign(_ app: AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool) async throws -> Signed {
+        preconditionFailure("Unexpected account operation")
+    }
+    func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" }
+    func installed(_ app: AppInfoPresentable) { confirmed.append(app.uuid!) }
+    var confirmed: [String] = []
+}
+@MainActor final class DirectInstallation {
+    static let shared = DirectInstallation()
+    var attempts = 0
+    func install(_ package: URL, app: AppInfoPresentable, interactive: Bool) async throws {
+        attempts += 1
+        if attempts == 1 { throw NSError(domain: "disconnected", code: 1) }
+    }
+}
 final class InstallationProxy {
     init(viewModel: InstallerStatusViewModel) {}
     func install(at url: URL, suspend: Bool) async throws {}
@@ -285,6 +303,19 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         preferences.save("fixture.source.next", for: "fixture.source")
         let moved = AppInventory.applications([sourceImport, sourceOutput])
         precondition(moved.count == 2 && moved.first { $0.id == "fixture.source.next" }?.installed == nil, "A changed preference must not relabel an existing signature as installed")
+        UserDefaults.standard.set(0, forKey: "Feather.installationMethod")
+        let personal = signed("personal", identifier: "fixture.personal")
+        manager.enqueueInstall(app: personal)
+        try await waitUntil { ArchiveHandler.entered.last == "personal" }
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        precondition(DirectInstallation.shared.attempts == 1 && PersonalSigning.shared.confirmed.isEmpty)
+        precondition(!Storage.shared.cleaned.contains("personal") && !manager.confirmedInstallUUIDs.contains("personal"))
+        manager.enqueueInstall(app: personal)
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        precondition(PersonalSigning.shared.confirmed == ["personal"] && Storage.shared.cleaned.last == "personal")
         print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping and independent signed identities/clones")
         fflush(stdout)
     }

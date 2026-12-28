@@ -16,6 +16,10 @@ struct FeatherApp: App {
 	@Environment(\.scenePhase) private var scenePhase
 
 	let heartbeat = HeartbeatManager.shared
+    @ObservedObject private var direct = DirectInstallation.shared
+    @ObservedObject private var personal = PersonalSigning.shared
+    @ObservedObject private var signing = AutoSignManager.shared
+    @State private var showReminder = false
 
 	@StateObject var downloadManager = DownloadManager.shared
 	@StateObject private var autoUpdateManager = AutoUpdateManager.shared
@@ -56,15 +60,33 @@ struct FeatherApp: App {
 
 				autoUpdateManager.requestNotificationAuthorization()
 				autoUpdateManager.start()
+                if !_biometricLock { Task { await personal.checkAutomatically() } }
 
 				if _biometricLock {
 					_isLocked = true
 				}
 			}
-			.onChange(of: scenePhase) { phase in
+			.onChange(of: direct.remind && !direct.installing && !personal.busy && signing.currentJob == nil && signing.queue.isEmpty && direct.waiting == nil) { _, ready in
+                if ready { showReminder = true }
+            }
+            .alert("还需要个人热点吗？", isPresented: $showReminder) {
+                Button("保持开启", role: .cancel) { direct.remind = false }
+                Button("关闭热点", role: .destructive) {
+                    direct.remind = false
+                    Task {
+                        do { try await direct.shortcut(.off) }
+                        catch { AppOperations.showError(error.localizedDescription) }
+                    }
+                }
+            } message: { Text("关闭热点会中断其他设备的连接。") }
+            .onChange(of: _isLocked) { _, value in direct.locked = value }
+            .onChange(of: scenePhase) { _, phase in
 				switch phase {
 				case .active:
-					autoUpdateManager.tick()
+					if DirectInstallation.shared.waiting == nil {
+                        autoUpdateManager.tick()
+                        Task { await PersonalSigning.shared.checkAutomatically() }
+                    }
 				case .background:
 					#if !targetEnvironment(macCatalyst)
 					autoUpdateManager.scheduleBackgroundRefresh()
@@ -80,6 +102,7 @@ struct FeatherApp: App {
 	}
 
 	private func _handleURL(_ url: URL) {
+		if DirectInstallation.shared.handle(url) { return }
 		if url.scheme == "signos" || url.scheme == "feather" {
 			/// feather://import-certificate?p12=<base64>&mobileprovision=<base64>&password=<base64>
 			if url.host == "import-certificate" {

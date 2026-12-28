@@ -23,8 +23,10 @@ extension Storage {
 	
 	func deleteApp(for app: AppInfoPresentable) {
 		do {
-			try _deleteAppFilesAndRecord(for: app)
-			saveContext()
+			let uuid = app.uuid
+            try _deleteAppFilesAndRecord(for: app)
+            saveContext()
+            if let uuid { UserDefaults.standard.removeObject(forKey: "personal.package." + uuid) }
         } catch {
             NSLog("SignOs package cleanup failed: %@", error.localizedDescription)
         }

@@ -1,0 +1,25 @@
+[package]
+name = "signos_personal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+isideload = {git = "https://github.com/nab138/isideload", rev = "29395333e5142c28032e1edeeaafa3913bf68350", default-features = false, features = ["install","tokio-mt"]}
+idevice = {version = "0.1.68", default-features = false, features=["ring","afc","installation_proxy","misagent","tcp","rsd","core_device_proxy","tunnel_tcp_stack","heartbeat"]}
+rustls = {version="0.23",default-features=false,features=["ring","std","tls12"]}
+tokio = {version="1", features=["rt-multi-thread","net","sync","time"]}
+base64 = "0.23"
+serde_json = "1"
+serde = {version="1",features=["derive"]}
+plist="1"
+libc="0.2"
+rootcause="0.13"
+x509-cert="0.2.5"
+
+[profile.release]
+opt-level="s"
+debug=false

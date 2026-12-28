@@ -203,7 +203,7 @@ enum AppOperations {
             if let signed = cached as? Signed, signed.identifier == targetIdentifier, signed.certificate?.uuid == target?.uuid,
                 signed.certificate.map(isValid) ?? true,
                 (signed.date ?? .distantPast) >= (baseline?.date ?? .distantPast) {
-                AutoSignManager.shared.enqueueInstall(app: signed)
+                AutoSignManager.shared.enqueueInstall(app: signed, interactive: !automatic)
             } else {
                 let signingOptions = signingOptions(for: cached, updating: baseline)
                 AutoSignManager.shared.enqueue(app: cached, reason: .autoUpdate, certificate: target, options: signingOptions, force: !automatic)

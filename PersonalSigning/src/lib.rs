@@ -1,0 +1,258 @@
+//! C boundary used only from SignOs's serial worker. Never log input or service responses.
+use base64::prelude::*;
+use isideload::{
+    anisette::remote_v3::RemoteV3AnisetteProvider,
+    auth::apple_account::{AppleAccount, TwoFactorCallbackResponse},
+    dev::developer_session::*,
+    sideload::{builder::MaxCertsBehavior, cert_identity::CertificateIdentity},
+    util::{callbacks::MaxCertsCallbackBox, storage::SideloadingStorage},
+};
+use rootcause::prelude::*;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    ffi::{CStr, CString, c_char},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use x509_cert::der::Encode;
+mod device;
+
+#[derive(Debug)]
+struct Message(&'static str);
+impl std::fmt::Display for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+#[derive(Clone)]
+struct Vault(Arc<Mutex<HashMap<String, String>>>);
+impl SideloadingStorage for Vault {
+    fn store(&self, k: &str, v: &str) -> Result<(), Report> {
+        self.0.lock().unwrap().insert(k.into(), v.into());
+        Ok(())
+    }
+    fn retrieve(&self, k: &str) -> Result<Option<String>, Report> {
+        Ok(self.0.lock().unwrap().get(k).cloned())
+    }
+    fn delete(&self, k: &str) -> Result<bool, Report> {
+        Ok(self.0.lock().unwrap().remove(k).is_some())
+    }
+}
+type Prompt = extern "C" fn() -> i32;
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Report> {
+    Ok(v[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| report!(Message("缺少必要参数")))?)
+}
+async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Report> {
+    let email = field(q, "email")?;
+    let provider = RemoteV3AnisetteProvider::new(
+        "https://ani.iloader.app",
+        Box::new(vault.clone()),
+        "0".into(),
+    )?;
+    let builder = AppleAccount::builder(email).anisette_provider(provider);
+    let op = field(q, "op")?;
+    let mut dev = if op == "login" {
+        let mut a = builder
+            .login(field(q, "password")?, move |_| async move {
+                let n = prompt();
+                Ok(if (0..=999999).contains(&n) {
+                    TwoFactorCallbackResponse::SubmitCode(format!("{n:06}"))
+                } else {
+                    TwoFactorCallbackResponse::Abort
+                })
+            })
+            .await
+            .context(Message("登录失败，请检查账号、验证码及 iLoader 服务"))?;
+        let s = DeveloperSession::from_account(&mut a)
+            .await
+            .context(Message("无法获取开发者授权"))?;
+        vault.store("developer", &serde_json::to_string(&(&s.token, &s.adsid))?)?;
+        s
+    } else {
+        let (token, adsid) = serde_json::from_str(
+            &vault
+                .retrieve("developer")?
+                .ok_or_else(|| report!(Message("请先登录 Apple 账号")))?,
+        )?;
+        let a = builder.build().await.context(Message("无法连接 Apple"))?;
+        DeveloperSession::new(token, adsid, a.grandslam_client, a.anisette_generator)
+    };
+    let teams = dev
+        .list_teams()
+        .await
+        .context(Message("无法读取团队，请检查网络或重新登录"))?;
+    if op == "login" {
+        return Ok(
+            json!({"teams":teams.iter().map(|t|json!({"id":t.team_id,"name":t.name,"kind":t.r#type})).collect::<Vec<_>>()}),
+        );
+    }
+    let id = field(q, "team")?;
+    let team = teams
+        .iter()
+        .find(|x| x.team_id == id)
+        .ok_or_else(|| report!(Message("此账号不再属于所选团队")))?;
+    let ids = dev
+        .list_app_ids(team, None)
+        .await
+        .context(Message("读取 App ID 失败"))?;
+    if op == "quota" {
+        return Ok(
+            json!({"used":ids.app_ids.len(),"max":ids.max_quantity,"remaining":ids.available_quantity}),
+        );
+    }
+    let bundle = field(q, "bundle")?;
+    let mut result = json!({});
+    let existing = ids.app_ids.iter().find(|x| x.identifier == bundle);
+    if op == "prepare" {
+        if existing.is_none() && ids.available_quantity.is_some_and(|x| x <= 0) {
+            bail!(Message("App ID 名额不足"))
+        }
+        dev.ensure_device_registered(team, "SignOs", field(q, "udid")?, None)
+            .await
+            .context(Message("注册设备失败，请检查设备配额"))?;
+        let cert = CertificateIdentity::retrieve(
+            "SignOs",
+            &format!("{email}-{id}"),
+            &mut dev,
+            team,
+            &vault,
+            &MaxCertsBehavior::<MaxCertsCallbackBox>::Error,
+        )
+        .await
+        .context(Message("申请开发证书失败，请检查证书配额。未吊销已有证书"))?;
+        result["certificate"] = json!(BASE64_STANDARD.encode(cert.certificate.to_der()?));
+        result["p12"] = json!(
+            BASE64_STANDARD.encode(
+                cert.as_p12(field(q, "passphrase")?)
+                    .await
+                    .context(Message("导出签名证书失败"))?
+            )
+        );
+    }
+    let app = match existing {
+        Some(a) => a.clone(),
+        None if op == "prepare" => dev
+            .add_app_id(team, field(q, "name")?, bundle, None)
+            .await
+            .context(Message(
+                "注册失败，请在软件源的本机 Bundle ID 中配置可用标识符",
+            ))?,
+        _ => bail!(Message("团队中没有此 App ID，需完整重签")),
+    };
+    let p = dev
+        .download_team_provisioning_profile(team, &app, None)
+        .await
+        .context(Message("获取描述文件失败"))?;
+    let data: Vec<u8> = p.encoded_profile.into();
+    result["profile"] = json!(BASE64_STANDARD.encode(data));
+    Ok(result)
+}
+fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?;
+    let op = field(&q, "op")?;
+    let vault = Vault(Arc::new(Mutex::new(if q["vault"].is_object() {
+        serde_json::from_value(q["vault"].clone())?
+    } else {
+        HashMap::new()
+    })));
+    let seconds = match op {
+        "probe" => 10,
+        "install" => 1200,
+        "login" => 240,
+        _ => 90,
+    };
+    let res = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(seconds), async {
+            match op {
+                "login" | "quota" | "prepare" | "renew" => account(&q, vault.clone(), prompt).await,
+                "probe" | "inspect" | "install" | "refresh" => device::perform(&q).await,
+                _ => bail!(Message("不支持的操作")),
+            }
+        })
+        .await
+    });
+    let mut out = match res {
+        Ok(Ok(v)) => v,
+        // Report only our own static contexts. Remote data may contain credentials.
+        Ok(Err(e)) => {
+            let safe = e
+                .downcast_current_context::<Message>()
+                .map(|m| m.0)
+                .unwrap_or("操作失败，请检查授权和网络");
+            json!({"error":safe})
+        }
+        Err(_) => json!({"error":"请求超时，请检查连接并核对设备状态"}),
+    };
+    if !q["vault"].is_null() {
+        out["vault"] = json!(*vault.0.lock().unwrap())
+    }
+    Ok(out)
+}
+/// # Safety
+/// The caller supplies a live NUL-terminated UTF-8 request and a synchronous callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signos_personal_run(input: *const c_char, prompt: Prompt) -> *mut c_char {
+    let value = std::panic::catch_unwind(|| {
+        let q = serde_json::from_slice(unsafe { CStr::from_ptr(input) }.to_bytes()).ok()?;
+        run(q, prompt).ok()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| json!({"error":"签名服务无法完成请求"}));
+    CString::new(value.to_string()).unwrap().into_raw()
+}
+/// # Safety
+/// Pass exactly one live allocation returned by signos_personal_run.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn signos_personal_free(ptr: *mut c_char) {
+    drop(unsafe { CString::from_raw(ptr) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" fn abort() -> i32 {
+        -1
+    }
+
+    #[test]
+    fn malformed_pair_never_starts_network_request() {
+        let answer = run(json!({"op":"probe", "pair":"AQI="}), abort).unwrap();
+        assert_eq!(answer["error"], "配对文件格式错误");
+        assert!(answer.get("udid").is_none());
+    }
+
+    #[test]
+    fn no_account_never_contacts_the_provider() {
+        let answer = run(
+            json!({"op":"renew","email":"fixture@example.invalid","vault":{}}),
+            abort,
+        )
+        .unwrap();
+        assert_eq!(answer["error"], "请先登录 Apple 账号");
+        assert_eq!(answer["vault"], json!({}));
+    }
+
+    #[test]
+    fn vaults_are_independent() {
+        let a = Vault(Arc::default());
+        let b = Vault(Arc::default());
+        a.store("key", "fixture").unwrap();
+        assert_eq!(
+            a.clone().retrieve("key").unwrap().as_deref(),
+            Some("fixture")
+        );
+        assert!(b.retrieve("key").unwrap().is_none());
+        assert!(a.delete("key").unwrap());
+    }
+}

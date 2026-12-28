@@ -28,7 +28,7 @@ struct InstallPreviewView: View {
 	init(app: AppInfoPresentable, isSharing: Bool = false) {
 		self.app = app
 		self.isSharing = isSharing
-		let viewModel = InstallerStatusViewModel(isIdevice: UserDefaults.standard.integer(forKey: "Feather.installationMethod") == 1)
+		let viewModel = InstallerStatusViewModel(isIdevice: UserDefaults.standard.integer(forKey: "Feather.installationMethod") != 0)
 		self._viewModel = StateObject(wrappedValue: viewModel)
 		self._browserSession = StateObject(wrappedValue: InstallationBrowserSession(viewModel: viewModel))
 		self._installer = StateObject(wrappedValue: try! ServerInstaller(app: app, viewModel: viewModel))
@@ -119,7 +119,7 @@ struct InstallPreviewView: View {
 	
 	private func _install() {
         guard isSharing || AppOperations.isAllowed(app) else { AppOperations.showError("来源已禁用，请先启用软件源。"); return }
-		guard isSharing || app.identifier != Bundle.main.bundleIdentifier! || _installationMethod == 1 else {
+		guard isSharing || app.identifier != Bundle.main.bundleIdentifier! || _installationMethod != 0 else {
 			UIAlertController.showAlertWithOk(
 				title: .localized("Install"),
 				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)
@@ -139,7 +139,14 @@ struct InstallPreviewView: View {
 				
 				if await !isSharing {
                     guard await AppOperations.isAllowed(app) else { return }
-					if await _installationMethod == 0 {
+					if await MainActor.run(body: { _installationMethod == 2 || PersonalSigning.shared.requiresDirect(app.uuid) }) {
+                        try await DirectInstallation.shared.install(packageUrl, app: app, interactive: true)
+                        await MainActor.run {
+                            PersonalSigning.shared.installed(app)
+                            Storage.shared.finishInstallCleanup(for: app)
+                            viewModel.status = .completed(.success(()))
+                        }
+                    } else if await _installationMethod == 0 {
 						await MainActor.run {
 							installer.packageUrl = packageUrl
 							viewModel.status = .ready
@@ -172,7 +179,7 @@ struct InstallPreviewView: View {
 						title: .localized("Install"),
 						message: String(describing: error),
 						action: {
-							HeartbeatManager.shared.start(true)
+							if _installationMethod == 1 { HeartbeatManager.shared.start(true) }
 							dismiss()
 						}
 					)

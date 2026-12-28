@@ -28,6 +28,8 @@ final class SigningHandler: NSObject {
 	// throw an error
 	var appIcon: UIImage?
 	var appCertificate: CertificatePair?
+	var personal: PersonalMaterial?
+	var outputID: String { _uuid }
 	
 	init(app: AppInfoPresentable, options: Options = OptionsManager.shared.options) {
 		self._app = app
@@ -106,7 +108,9 @@ final class SigningHandler: NSObject {
 		let handler = ZsignHandler(appUrl: movedAppPath, options: _options, cert: appCertificate)
 		try await handler.disinject()
 		
-		if
+		if let personal {
+			try personal.sign(movedAppPath)
+		} else if
 			_options.signingOption == .default,
 			appCertificate != nil
 		{

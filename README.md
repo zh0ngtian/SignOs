@@ -24,6 +24,19 @@ contributors for their work, this wouldn't exist without them.
 
 ## Features
 
+### 个人签名和免 VPN 直连（实验性）
+
+1. 在电脑上用数据线信任 iPhone，启用 Finder 或 Apple Devices 的 Wi-Fi 同步，导出本机 Lockdown 配对文件。打开开发者模式。在「设置 → Apple 账号与个人签名」中导入文件并测试直连。已有可用的配对文件可以直接测试。只使用自己设备的配对文件，请勿分享。
+2. 使用现有 P12 时，可在安装设置选择「免 VPN 直连」。原服务器和 VPN 配对路径仍可选择。个人账号签名使用直连，失败会保留签名包供重试。
+3. 登录 Apple 账号，完成双重认证并选择免费或付费团队。登录辅助服务与 iLoader 对齐，固定使用 `https://ani.iloader.app`，不自动切换其他提供方。服务能看到请求来源、随机认证标识及认证配置数据。Apple 账号密码和验证码只用于当次 Apple 登录，账号授权和私钥保存在设备钥匙串。移除账号会删除相应的本机密钥，不能撤销，也不会吊销 Apple 端的证书。
+4. 在「应用 → 应用详情」选择使用 Apple 账号签名并安装，或开启新应用默认个人签名。首次使用会在 Apple 注册设备、申请开发证书和 App ID。发生标识符冲突时，请在「软件源 → 软件源设置 → 本机 Bundle ID」中选择可用 ID。新身份可能需要单独安装。遇到证书配额上限时不会自动撤销旧证书。免费团队受每设备 3 个 App、最多 10 个 App ID、描述文件有效期 7 天等限制，见 [Apple 账号说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
+5. 单个应用或全部续签只尝试更新描述文件。团队、签名证书、设备、有效期和实际权限都必须匹配，安装后还会回读设备。无法安全续签时，请在应用详情确认完整重签。当前个人签名仅支持单个应用目标，带有 Widget、Watch、App Clips 或自定义授权的包需要继续使用合适的本地证书。博物女神沿用原共享组校验。
+6. 「安装独立的 SignOs 个人版」按团队使用独立 Bundle ID、钥匙串和容器，不改变正式 OTA 身份。请在新副本内重新登录同一团队，导入配对文件，选择「关联本机 SignOs 并开启自身续签」。个人版占一个免费安装名额，完全过期后需使用仍能运行的安装工具恢复。
+7. 在没有 Wi-Fi 网络时可从个人签名页面分享 「SignOs 热点助手」 到「文件」，打开添加并保留名称。套餐需要支持个人热点，无线局域网开关需保持开启。用户主动发起任务时才允许跳转快捷指令，返回后检查实际连接。重启和关闭热点均要用户操作，会中断其他设备的连接。包内资源 [SignOsHotspot.shortcut](Feather/Resources/SignOsHotspot.shortcut) 分享时恢复中文名。可在 Mac 上用 `python3 PersonalSigning/hotspot.py` 重新生成签名快捷指令。
+8. 自动续签受 iOS 后台调度、联网、设备解锁、Apple 授权和配对有效性限制，不保证准时。应用锁开启时请在前台手动续签。快捷指令可查询即将到期的应用和剩余天数、测试直连、续签全部或指定应用。后台和快捷指令动作都不会主动开关热点。
+
+模拟器不能证明 Apple 登录、真机直连、覆盖后的数据保留或原描述文件过期后的可启动性。请先用测试应用在目标设备验证，再用于重要应用。
+
 ### Automatic Updates
 - Enabled repositories jointly supply the newest version for each app; equal versions prefer the current or explicitly selected source. Manual imports and multiple repositories can share a Bundle ID.
 - Repository URL migrations keep existing app update links when the fetched source
@@ -172,6 +185,18 @@ python3 -B scripts/test_install_browser_simulator.py <booted-simulator-udid> \
 本次真机不可用；页面生命周期按上述模拟器范围验收，未证明真机覆盖安装及数据保留。
 
 ## Building
+
+Install [rustup](https://rustup.rs/) for the Rust component in `PersonalSigning/`.
+The Xcode target invokes [build.sh](PersonalSigning/build.sh) with the pinned
+[toolchain](PersonalSigning/rust-toolchain.toml) and Cargo lockfile. The first
+build needs network access for the toolchain, iOS target and dependencies.
+Run the independent offline-input tests with the following commands.
+
+```sh
+(cd PersonalSigning && cargo test --release --locked)
+xcrun swiftc Feather/Personal/PersonalPolicy.swift Tests/PersonalPolicyRegression.swift -o /tmp/signos-personal-policy
+/tmp/signos-personal-policy
+```
 
 ```
 make iphoneos

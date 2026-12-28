@@ -42,6 +42,9 @@ jobs:
       - name: Run Swift regressions
         run: |
           set -euo pipefail
+          (cd PersonalSigning && cargo test --release --locked)
+          xcrun swiftc Feather/Personal/PersonalPolicy.swift Tests/PersonalPolicyRegression.swift -o "$RUNNER_TEMP/signos-personal"
+          "$RUNNER_TEMP/signos-personal"
           python3 scripts/test_auto_update_check.py
           python3 scripts/test_segmented_download.py
           for TEST in OneViewPhase SourceRepositoryIdentity SourceSubscriptionIdentity SourceMigrationReadiness AppVersion SigningIdentity MachOEntitlements; do

@@ -1,0 +1,101 @@
+import Foundation
+
+struct PersonalFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ reason: String) { errorDescription = reason }
+}
+
+struct PersonalProfile {
+    let id: String
+    let team: String
+    let appID: String
+    let expiry: Date
+    let certificates: Set<Data>
+    let grants: [String: Any]
+    let devices: [String]
+
+    init?(_ bytes: Data) {
+        guard let start = bytes.range(of: Data("<?xml".utf8)),
+            let end = bytes.range(of: Data("</plist>".utf8), in: start.lowerBound..<bytes.endIndex),
+            let p = try? PropertyListSerialization.propertyList(
+                from: bytes[start.lowerBound..<end.upperBound], format: nil) as? [String: Any],
+            let uuid = p["UUID"] as? String, !uuid.isEmpty,
+            let teamID = (p["TeamIdentifier"] as? [String])?.first,
+            let ent = p["Entitlements"] as? [String: Any],
+            let application = ent["application-identifier"] as? String,
+            let date = p["ExpirationDate"] as? Date,
+            let certs = p["DeveloperCertificates"] as? [Data], !certs.isEmpty,
+            let registered = p["ProvisionedDevices"] as? [String]
+        else { return nil }
+        id = uuid
+        team = teamID
+        appID = application
+        expiry = date
+        certificates = Set(certs)
+        grants = ent
+        devices = registered
+    }
+
+    func matches(team: String, bundle: String, device: String) -> Bool {
+        self.team == team && appID == team + "." + bundle
+            && devices.contains { $0.caseInsensitiveCompare(device) == .orderedSame }
+    }
+
+    // Treat missing or unknown grants conservatively. iOS verifies the signed CMS.
+    func permits(_ entitlements: [String: Any]) -> Bool {
+        guard entitlements["application-identifier"] as? String == appID,
+            entitlements["com.apple.developer.team-identifier"] as? String == team
+        else { return false }
+        for (key, value) in entitlements {
+            if let flag = value as? Bool, !flag { continue }
+            guard let grant = grants[key] else { return false }
+            if let values = value as? [String], let allowed = grant as? [String] {
+                guard
+                    values.allSatisfy({ item in
+                        allowed.contains {
+                            $0 == item
+                                || (key == "keychain-access-groups" && $0 == team + ".*" && item.hasPrefix(team + "."))
+                        }
+                    })
+                else { return false }
+            } else if (grant as? NSObject)?.isEqual(value) != true {
+                return false
+            }
+        }
+        return true
+    }
+
+    func canExtend(_ old: Self, installed: [String: Any], now: Date = Date()) -> Bool {
+        id != old.id && team == old.team && appID == old.appID && expiry > max(old.expiry, now)
+            && certificates.isSuperset(of: old.certificates) && permits(installed)
+    }
+}
+
+enum HotspotLink {
+    static let name = "SignOs 热点助手"
+    enum Action: String { case on, off, restart }
+    enum Reply: String, CaseIterable { case success, cancel, error }
+
+    static func url(_ action: Action, token: UUID, scheme: String) -> URL? {
+        var parts = URLComponents()
+        parts.scheme = "shortcuts"
+        parts.host = "x-callback-url"
+        parts.path = "/run-shortcut"
+        parts.queryItems =
+            [
+                URLQueryItem(name: "name", value: name), URLQueryItem(name: "input", value: "text"),
+                URLQueryItem(name: "text", value: action.rawValue),
+            ]
+            + Reply.allCases.map {
+                URLQueryItem(name: "x-" + $0.rawValue, value: "\(scheme)://hotspot/\(token.uuidString)/\($0.rawValue)")
+            }
+        return parts.url
+    }
+
+    static func reply(_ url: URL, token: UUID, scheme: String) -> Reply? {
+        guard url.scheme == scheme, url.host == "hotspot", url.pathComponents.count == 3,
+            url.pathComponents[1] == token.uuidString
+        else { return nil }
+        return Reply(rawValue: url.lastPathComponent)
+    }
+}

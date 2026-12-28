@@ -119,6 +119,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 3379C1CD2DA869A3004372DA /* Build configuration list for PBXNativeTarget "Feather" */;
 			buildPhases = (
+				AB37ABCD1234567890123456 /* Personal Signing */,
 				3379C1B52DA869A1004372DA /* Sources */,
 				3379C1B62DA869A1004372DA /* Frameworks */,
 				3379C1B72DA869A1004372DA /* Resources */,
@@ -220,6 +221,17 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
+		AB37ABCD1234567890123456 /* Personal Signing */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/PersonalSigning/build.sh", "$(SRCROOT)/PersonalSigning/rust-toolchain.toml", "$(SRCROOT)/PersonalSigning/Cargo.toml", "$(SRCROOT)/PersonalSigning/Cargo.lock", "$(SRCROOT)/PersonalSigning/src/device.rs", "$(SRCROOT)/PersonalSigning/src/lib.rs");
+			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libsignos_personal.a");
+			name = "Personal Signing";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/PersonalSigning/build.sh\"";
+		};
 		3379BC662DC9DB32004372DA /* Copy Acknowledgements */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -430,6 +442,7 @@
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				OTHER_LDFLAGS = "$(inherited) -lsignos_personal -framework Security -framework SystemConfiguration -liconv";
 				SWIFT_OBJC_BRIDGING_HEADER = "Feather/Supporting Files/Feather-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
@@ -494,6 +507,7 @@
 				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				OTHER_LDFLAGS = "$(inherited) -lsignos_personal -framework Security -framework SystemConfiguration -liconv";
 				SWIFT_OBJC_BRIDGING_HEADER = "Feather/Supporting Files/Feather-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

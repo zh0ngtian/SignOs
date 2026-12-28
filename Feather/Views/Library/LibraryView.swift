@@ -4,6 +4,7 @@ import CoreData
 import NimbleViews
 
 struct LibraryView: View {
+    @ObservedObject private var personal = PersonalSigning.shared
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
@@ -29,6 +30,7 @@ struct LibraryView: View {
     private var filtered: [ManagedApplication] {
         applications.filter {
             (scope != "updates" || updates.update(for: $0.primary) != nil) &&
+            (scope != "expiring" || personal.due.map(\.id).contains($0.id)) &&
             (scope != "pending" || $0.installed == nil) &&
             (search.isEmpty || ($0.primary.name ?? "").localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search))
         }
@@ -48,6 +50,15 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
                     WSHeroHeader(eyebrow: "\(applications.count) 个应用", title: "应用")
                     searchBar
+                    if !personal.records.isEmpty {
+                        HStack {
+                            NavigationLink("个人签名 · \(personal.due.count) 个即将到期") { PersonalSettings() }
+                            Spacer()
+                            Button("全部续签") { Task { await personal.renew(Array(personal.records.values), interactive: true) } }
+                                .disabled(personal.busy)
+                        }.font(.subheadline)
+                        if !personal.message.isEmpty { Text(personal.message).font(.footnote).foregroundStyle(.secondary) }
+                    }
                     if filtered.isEmpty {
                         WSEmptyState(icon: scope == "updates" ? "checkmark.seal" : "square.stack.3d.up",
                             title: emptyTitle,
@@ -126,6 +137,7 @@ struct LibraryView: View {
 
     private var emptyTitle: String {
         if !search.isEmpty { return "没有匹配的应用" }
+        if scope == "expiring" { return "暂无即将到期的应用" }
         if scope == "pending" { return "暂无待安装应用" }
         guard scope == "updates" else { return "暂无应用" }
         if checker.isAutoChecking || updates.isChecking { return "正在检查更新" }
@@ -146,6 +158,7 @@ struct LibraryView: View {
                 Text("全部").tag("all")
                 Text("可更新 \(updates.updates.count)").tag("updates")
                 Text("待安装 \(pending)").tag("pending")
+                if !personal.records.isEmpty { Text("即将到期").tag("expiring") }
             }.pickerStyle(.segmented).accessibilityIdentifier("applications-filter")
         }
     }
@@ -158,6 +171,10 @@ struct LibraryView: View {
                 FRAppIconView(app: app, size: 57)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(app.name ?? application.id).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    if let record = personal.records[application.id] {
+                        Text("个人签名 · \(record.expires.formatted(date: .abbreviated, time: .omitted)) 到期")
+                            .font(.caption).foregroundStyle(record.expires.timeIntervalSinceNow < personal.threshold ? Color.orange : Color.secondary)
+                    }
                     Text("\(application.installed == nil ? "待安装" : "已安装") · \(app.version ?? "未知版本")")
                         .font(.caption).foregroundStyle(.secondary)
                     Text(AppOperations.sourceName(app) + (AppOperations.sourceStatus(app).map { " · " + $0 } ?? ""))

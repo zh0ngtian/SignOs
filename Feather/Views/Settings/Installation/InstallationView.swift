@@ -15,7 +15,8 @@ struct InstallationView: View {
 
 	private let _installationMethods: [String] = [
 		.localized("Server"),
-		.localized("idevice")
+		.localized("idevice"),
+        "免 VPN 直连"
 	]
 	
 	// MARK: Body
@@ -35,6 +36,8 @@ struct InstallationView: View {
 				ServerView()
 			} else if _installationMethod == 1 {
 				TunnelView()
+            } else if _installationMethod == 2 {
+                DirectSettings()
 			}
 		}
 		.onChange(of: _installationMethod) { newValue in

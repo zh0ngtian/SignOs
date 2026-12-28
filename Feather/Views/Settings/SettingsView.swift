@@ -104,7 +104,13 @@ extension SettingsView {
 	@ViewBuilder
 	private func _data() -> some View {
 		Section {
-			NavigationLink(destination: CertificatesView()) {
+			NavigationLink(destination: PersonalSettings()) {
+                HStack(spacing: 12) {
+                    WSIconTile(systemImage: "person.badge.key.fill", color: .indigo)
+                    Text("Apple 账号与个人签名")
+                }
+            }
+            NavigationLink(destination: CertificatesView()) {
 				HStack(spacing: 12) {
 					WSIconTile(systemImage: "checkmark.seal.fill", color: .green)
 					Text(.localized("Certificates"))

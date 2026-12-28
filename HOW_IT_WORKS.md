@@ -49,7 +49,7 @@ signed archive remains available even after cleanup.
 The manual signing option **Delete After Installation** likewise defers deletion
 of its imported package until the same installation-end signal.
 
-#### Install (Pairing)
+#### Install (VPN pairing)
 - Establish a heartbeat with a TCP provider (the app will need this for later).
   - For it to be successful, we need a pairing file from [PlumeImpactor](https://github.com/khcrysalis/Impactor?tab=readme-ov-file#pairing-file) and a [VPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).
 - Once we have these and the connection was successfully established, we can move on to the installation part.
@@ -58,4 +58,12 @@ of its imported package until the same installation-end signal.
 - Once the connection was established we need to created a staging directory to `/PublicStaging/` and upload our IPA there.
 - Then, using our connection to `AFC` we can command it to install that IPA directly. Similar to `ideviceinstaller`, but fully on your phone.
 
-Due to how it works right now we need both a VPN and a lockdownd pairing file, this means you will need a computer for its initial setup. Though, if you don't want to do these you can just use the server way of installing instead (but at a cost of less reliability).
+This method uses a VPN and a Lockdown pairing file. The separate direct method below also requires initial pairing.
+
+#### Direct installation and personal signing
+
+The direct route uses a local Wi-Fi or Personal Hotspot address of the phone and a trusted pairing record. A probe authenticates the device and establishes a service connection. The installer transfers a staged IPA with AFC, waits for the installation service to finish, and keeps the existing retry and cleanup rules. A shortcut callback only resumes the matching foreground request. No credentials or pairing data are passed to Shortcuts.
+
+The [Rust component](PersonalSigning/src/lib.rs) uses isideload for Apple account and provisioning operations and idevice for paired device operations. The Swift [account bridge](Feather/Personal/PersonalBridge.swift) serializes calls, handles interactive verification and stores per-account state in the Keychain. Zsign receives a temporary encrypted key archive and the profile for the selected target. SignOs compares the certificate and signed entitlements before recording the signed package.
+
+[Personal renewal](Feather/Personal/PersonalSigning.swift) tracks confirmed installs separately from the library display. It checks installed entitlements and existing profiles, then installs a compatible replacement and verifies its UUID and later expiry on the device. Quick renewal does not create a new signed package, change a source version, or clean up an installation plan. For setup, constraints and device verification see the [README](README.md).

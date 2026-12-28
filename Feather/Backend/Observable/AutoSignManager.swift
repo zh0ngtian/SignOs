@@ -36,6 +36,8 @@ final class AutoSignManager: ObservableObject {
 		var options: Options? = nil
 		var retryCount: Int = 0
 		var installOnly = false
+        var personal = false
+        var interactive = false
 	}
 
 	@Published private(set) var queue: [Job] = []
@@ -96,7 +98,7 @@ final class AutoSignManager: ObservableObject {
 	// MARK: - Enqueueing
 
 	/// Reuse an already signed update without creating another signed copy.
-	func enqueueInstall(app: Signed) {
+	func enqueueInstall(app: Signed, interactive: Bool = true) {
 		guard let uuid = app.uuid, AppOperations.isAllowed(app), !SourceAccessManager.shared.hasActiveApplication(app.identifier ?? "") else { return }
 		if let versionID = Storage.shared.sourceMetadata(for: app)?.sourceVersionID {
 			let jobs = queue + (currentJob.map { [$0] } ?? [])
@@ -106,7 +108,7 @@ final class AutoSignManager: ObservableObject {
 		}
 		enqueue(job: Job(
 			appUUID: uuid, reason: .autoUpdate,
-			appIdentifier: app.identifier, appName: app.name, installOnly: true
+			appIdentifier: app.identifier, appName: app.name, installOnly: true, interactive: interactive
 		))
 	}
 
@@ -116,7 +118,8 @@ final class AutoSignManager: ObservableObject {
 		reason: Reason = .autoSign,
 		certificate: CertificatePair? = nil,
 		options: Options? = nil,
-		force: Bool = false
+		force: Bool = false,
+        personal: Bool = false
 	) {
 		guard force || isAutoSignEnabled else { return }
 		guard let uuid = app.uuid, AppOperations.isAllowed(app) else { return }
@@ -128,7 +131,7 @@ final class AutoSignManager: ObservableObject {
 			appIdentifier: options.appIdentifier ?? app.identifier,
 			appName: options.appName ?? app.name,
 			certificate: certificate,
-			options: options
+			options: options, personal: personal, interactive: force
 		)
 		enqueue(job: job)
 	}
@@ -212,7 +215,30 @@ final class AutoSignManager: ObservableObject {
 		}
 
 		let options = job.options ?? OptionsManager.shared.options
-		let certificate = job.certificate ?? _certificate(for: app, options: options)
+		if job.personal || (job.reason != .renewal && options.signingOption == .default &&
+            PersonalSigning.shared.usesAccount(job.appIdentifier ?? "")) {
+            currentPhase = "正在申请个人签名"
+            do {
+                let signed = try await PersonalSigning.shared.sign(app, options: options, explicit: job.personal, interactive: job.interactive)
+                guard !suppressedJobs.contains(job.id), AppOperations.isAllowed(signed) else { return }
+                if let uuid = signed.uuid {
+                    InstallPackageRetention.shared.schedule(for: uuid,
+                        signed: _signedApps().filter { $0.identifier == signed.identifier && $0.uuid != uuid }.compactMap(\.uuid),
+                        imported: app.isSigned ? [] : [job.appUUID])
+                }
+                await _attemptSilentInstall(signed)
+            } catch {
+                lastErrorMessage = error.localizedDescription
+                if let id = job.appIdentifier { installErrors[id] = error.localizedDescription }
+                if !job.interactive {
+                    AutoUpdateManager.shared.notify(title: "个人签名需要处理", body: error.localizedDescription,
+                                                    identifier: "personal.sign." + job.appUUID)
+                }
+                ActivityLog.shared.log(.failed, app: job.appName ?? "应用", detail: error.localizedDescription)
+            }
+            return
+        }
+        let certificate = job.certificate ?? _certificate(for: app, options: options)
 		if let error = AppOperations.signingError(for: app, certificate: certificate, targetIdentifier: options.appIdentifier) {
 			lastErrorMessage = error
 			if let id = app.identifier { installErrors[id] = error }
@@ -291,7 +317,7 @@ final class AutoSignManager: ObservableObject {
 
 		switch job.reason {
 		case .renewal:
-			ActivityLog.shared.log(.renewed, app: newest.name ?? identifier)
+			break // Log successful renewal only after a confirmed installation.
 		default:
 			ActivityLog.shared.log(.updated, app: newest.name ?? identifier, detail: newest.version)
 		}
@@ -314,7 +340,8 @@ final class AutoSignManager: ObservableObject {
 		currentPhase = "正在安装"
 		if let identifier = app.identifier { installErrors.removeValue(forKey: identifier) }
 		let method = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
-		guard method == 0 || method == 1 else { return }
+		let personal = PersonalSigning.shared.requiresDirect(app.uuid)
+        guard method == 0 || method == 1 || method == 2 || personal else { return }
 
 		// charging-only preference: hold the install until power is connected
 		if UserDefaults.standard.object(forKey: "SignOs.installChargingOnly") as? Bool ?? false {
@@ -333,15 +360,21 @@ final class AutoSignManager: ObservableObject {
 		defer { ArchiveHandler.fastestCompressionOverride = false }
 
 		do {
-			if method == 1 {
+			if method == 1 || method == 2 || personal {
 				let viewModel = InstallerStatusViewModel(isIdevice: true)
 				let handler = ArchiveHandler(app: app, viewModel: viewModel)
 				try await handler.move()
 				let packageUrl = try await handler.archive()
 
-				let proxy = InstallationProxy(viewModel: viewModel)
 				guard AppOperations.isAllowed(app), currentJob.map({ !suppressedJobs.contains($0.id) }) ?? true else { return }
-				try await proxy.install(at: packageUrl, suspend: false)
+				if method == 2 || personal {
+                    try await DirectInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
+                    PersonalSigning.shared.installed(app)
+                } else {
+                    let proxy = InstallationProxy(viewModel: viewModel)
+                    try await proxy.install(at: packageUrl, suspend: false)
+                }
+                if currentJob?.reason == .renewal { ActivityLog.shared.log(.renewed, app: app.name ?? "应用") }
 				Storage.shared.finishInstallCleanup(for: app)
 				if let uuid = app.uuid { confirmedInstallUUIDs.insert(uuid) }
 

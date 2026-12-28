@@ -7,6 +7,7 @@ on:
     # The local release coordinator owns frozen builds and tags.
     paths:
       - 'Feather/**'
+      - 'PersonalSigning/**'
       - 'Feather.xcodeproj/**'
       - 'Feather.xcworkspace/**'
       - 'Feather.xcconfig'
@@ -38,6 +39,7 @@ on:
     branches: [main]
     paths:
       - 'Feather/**'
+      - 'PersonalSigning/**'
       - 'Feather.xcodeproj/**'
       - 'Feather.xcworkspace/**'
       - 'Feather.xcconfig'
