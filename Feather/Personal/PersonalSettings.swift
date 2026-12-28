@@ -20,13 +20,7 @@ struct PersonalSettings: View {
                         Text("请选择").tag("")
                         ForEach(model.accounts) { Text($0.id).tag($0.id) }
                     }
-                    Picker("开发者团队", selection: $model.team) {
-                        Text("请选择").tag("")
-                        ForEach(model.teams) { team in
-                            Text([team.name, team.kind, team.id].compactMap { $0 }.joined(separator: " · ")).tag(
-                                team.id)
-                        }
-                    }
+                    teamPicker
                     Button("查询 App ID 配额") { Task { await model.loadQuota() } }.disabled(!model.configured)
                     if !model.quota.isEmpty { LabeledContent("App ID", value: model.quota) }
                     if let team = model.teams.first(where: { $0.id == model.team }) {
@@ -102,6 +96,40 @@ struct PersonalSettings: View {
         ) {
             Button("继续签名并安装") { Task { await model.signSelf() } }
         }
+    }
+
+    private var teamPicker: some View {
+        let selectionLabel = model.teams.first(where: { $0.id == model.team }).map(teamTitle) ?? "请选择"
+        return Menu {
+            Picker("开发者团队", selection: $model.team) {
+                Text("请选择").tag("")
+                ForEach(model.teams) { team in
+                    Text(teamTitle(team)).tag(team.id)
+                }
+            }
+            .labelsHidden()
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("开发者团队").foregroundStyle(.primary)
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(selectionLabel).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .accessibilityLabel("开发者团队")
+        .accessibilityValue(selectionLabel)
+    }
+
+    private func teamTitle(_ team: PersonalTeam) -> String {
+        [team.name, team.kind, team.id].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
