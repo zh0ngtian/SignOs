@@ -19,6 +19,10 @@ plist="1"
 libc="0.2"
 rootcause="0.13"
 x509-cert="0.2.5"
+rsa="0.9"
+sha2="0.11"
+hex="0.4"
+rcgen={version="0.14", default-features=false, features=["ring","pem"]}
 
 [dev-dependencies]
 async-trait="0.1"

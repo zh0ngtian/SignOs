@@ -5,8 +5,7 @@ use isideload::{
     anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackResponse},
     dev::{certificates::CertificatesApi, developer_session::*, teams::DeveloperTeam},
-    sideload::{builder::MaxCertsBehavior, cert_identity::CertificateIdentity},
-    util::{callbacks::MaxCertsCallbackBox, storage::SideloadingStorage},
+    util::storage::SideloadingStorage,
 };
 use rootcause::prelude::*;
 use serde_json::{Value, json};
@@ -17,6 +16,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use x509_cert::der::Encode;
+mod certificate;
 mod device;
 
 #[derive(Debug)]
@@ -228,16 +228,7 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
         dev.ensure_device_registered(team, "SignOs", field(q, "udid")?, None)
             .await
             .context(Message("注册设备失败，请检查设备配额"))?;
-        let cert = CertificateIdentity::retrieve(
-            "SignOs",
-            &format!("{email}-{id}"),
-            &mut dev,
-            team,
-            &vault,
-            &MaxCertsBehavior::<MaxCertsCallbackBox>::Error,
-        )
-        .await
-        .map_err(DeveloperRequestFailure::certificate)?;
+        let cert = certificate::prepare(&mut dev, team, email, &vault).await?;
         result["certificate"] = json!(BASE64_STANDARD.encode(cert.certificate.to_der()?));
         result["p12"] = json!(
             BASE64_STANDARD.encode(

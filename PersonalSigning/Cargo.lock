@@ -2774,14 +2774,18 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "hex",
  "idevice",
  "isideload",
  "libc",
  "plist",
+ "rcgen",
  "rootcause",
+ "rsa",
  "rustls",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "tokio",
  "x509-cert 0.2.5",
 ]
