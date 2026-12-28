@@ -5,36 +5,48 @@ import tempfile
 import uuid
 from pathlib import Path
 
-actions = []
+def build_workflow():
+    actions = []
 
+    def action(name, **params):
+        actions.append(dict(WFWorkflowActionIdentifier="is.workflow.actions." + name,
+                            WFWorkflowActionParameters=params))
 
-def action(name, **params):
-    actions.append(dict(WFWorkflowActionIdentifier="is.workflow.actions." + name,
-                        WFWorkflowActionParameters=params))
+    # Give the If actions a text-typed input even when Shortcuts resolves the URL input as generic content.
+    command_id = str(uuid.uuid4()).upper()
+    action("gettext", UUID=command_id, WFTextActionText=dict(
+        WFSerializationType="WFTextTokenString",
+        Value=dict(string="\ufffc", attachmentsByRange={"{0, 1}": dict(Type="ExtensionInput")}),
+    ))
+    command_output = dict(Type="Variable", Variable=dict(
+        WFSerializationType="WFTextTokenAttachment",
+        Value=dict(Type="ActionOutput", OutputName="Text", OutputUUID=command_id),
+    ))
 
+    for command, states in (("on", (True,)), ("off", (False,)), ("restart", (False, None, True))):
+        group = str(uuid.uuid4()).upper()
+        action("conditional", GroupingIdentifier=group, WFControlFlowMode=0, WFCondition=4,
+               WFInput=command_output, WFConditionalActionString=dict(
+                   WFSerializationType="WFTextTokenString", Value=dict(string=command),
+               ))
+        for state in states:
+            if state is None:
+                action("delay", WFDelayTime=1)
+            else:
+                action("personalhotspot.set", OnValue=state, operation="turn")
+        action("conditional", GroupingIdentifier=group, WFControlFlowMode=2)
 
-def branch(command, states):
-    group = str(uuid.uuid4()).upper()
-    shortcut_input = dict(WFSerializationType="WFTextTokenAttachment", Value=dict(Type="ExtensionInput"))
-    action("conditional", GroupingIdentifier=group, WFControlFlowMode=0, WFCondition=4,
-           WFInput=dict(Type="Variable", Variable=shortcut_input), WFConditionalActionString=command)
-    for state in states:
-        if state is None:
-            action("delay", WFDelayTime=1)
-        else:
-            action("personalhotspot.set", OnValue=state, WFSettingOperation="Turn")
-    action("conditional", GroupingIdentifier=group, WFControlFlowMode=2)
-
-
-branch("on", [True])
-branch("off", [False])
-branch("restart", [False, None, True])
-workflow = dict(WFWorkflowActions=actions, WFWorkflowHasShortcutInputVariables=True,
+    return dict(WFWorkflowActions=actions, WFWorkflowHasShortcutInputVariables=True,
                 WFWorkflowIcon=dict(WFWorkflowIconStartColor=463140863, WFWorkflowIconGlyphNumber=59511),
                 WFWorkflowInputContentItemClasses=["WFStringContentItem"], WFWorkflowTypes=[],
                 WFWorkflowMinimumClientVersion=900, WFWorkflowClientVersion="3100")
-with tempfile.TemporaryDirectory() as folder:
-    path = Path(folder) / "SignOs 热点助手.shortcut"
-    path.write_bytes(plistlib.dumps(workflow, fmt=plistlib.FMT_BINARY))
-    subprocess.run(["shortcuts", "sign", "--mode", "anyone", "-i", path, "-o",
-                    Path(__file__).resolve().parents[1] / "Feather/Resources/SignOsHotspot.shortcut"], check=True)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "SignOs 热点助手.shortcut"
+        output = Path(folder) / "SignOsHotspot.shortcut"
+        path.write_bytes(plistlib.dumps(build_workflow(), fmt=plistlib.FMT_BINARY))
+        subprocess.run(["shortcuts", "sign", "--mode", "anyone", "-i", path, "-o", output], check=True)
+        resource = Path(__file__).resolve().parents[1] / "Feather/Resources/SignOsHotspot.shortcut"
+        resource.write_bytes(output.read_bytes())
