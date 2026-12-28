@@ -17,6 +17,7 @@ struct PersonalReply: Decodable {
     let remaining: Int?
     let udid: String?
     let installed: Bool?
+    let installedApps: [String: DeviceInstalledApplication]?
     let entitlements: Data?
     let profiles: [Data]?
     let p12: Data?
@@ -107,7 +108,7 @@ private final class VerificationPrompt {
 
 enum PersonalBridge {
     private static let worker = DispatchQueue(label: "SignOs.personal.worker", qos: .userInitiated)
-    static func request(_ op: String, _ fields: [String: String]) async throws -> PersonalReply {
+    static func request(_ op: String, _ fields: [String: String], bundles: [String]? = nil) async throws -> PersonalReply {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             worker.async {
@@ -115,6 +116,7 @@ enum PersonalBridge {
                     with: Result {
                         var request: [String: Any] = fields
                         request["op"] = op
+                        if let bundles { request["bundles"] = bundles }
                         let key = fields["email"].map { "developer." + $0 }
                         if let key {
                             let stored = try PersonalKeychain.read(key) ?? Data("{}".utf8)

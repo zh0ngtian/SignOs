@@ -344,7 +344,7 @@ final class AutoUpdateManager: ObservableObject {
 		let threshold = Double(renewThresholdDays) * 86400
 		var renewed = Set(UserDefaults.standard.stringArray(forKey: Keys.renewedUUIDs) ?? [])
 
-		for app in AppInventory.applications(_fetchSignedApps().map { $0 as any AppInfoPresentable }).compactMap({ $0.installed as? Signed }) {
+		for app in AppInventory.applications(_fetchSignedApps().map { $0 as any AppInfoPresentable }).compactMap({ $0.latestSigned as? Signed }) {
 			guard AppOperations.isAllowed(app) else { continue }
 			guard let uuid = app.uuid, !renewed.contains(uuid) else { continue }
 

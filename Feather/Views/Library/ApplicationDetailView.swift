@@ -10,6 +10,7 @@ struct CertificateReplacementRequest: Identifiable {
 struct ApplicationDetailView: View {
     let identifier: String
     let packageUUID: String?
+    @ObservedObject private var direct = DirectInstallation.shared
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
     @ObservedObject private var access = SourceAccessManager.shared
@@ -35,6 +36,7 @@ struct ApplicationDetailView: View {
 
     var body: some View {
         let identifier = currentIdentifier
+        let status = direct.installedApplications.status(for: identifier)
         Form {
             if let application {
                 Section {
@@ -42,15 +44,18 @@ struct ApplicationDetailView: View {
                         FRAppIconView(app: application.primary, size: 64)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(application.primary.name ?? identifier).font(.headline)
-                            Text("\(application.installed == nil ? "待安装" : "已安装") · \(application.primary.version ?? "未知版本")").foregroundStyle(.secondary)
+                            Text(status.label).foregroundStyle(.secondary)
+                                .accessibilityIdentifier("application-detail-installation-status")
                             Text(AppOperations.sourceName(application.primary)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Text(identifier).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
-                    if let app = application.installed {
+                    if status.isInstalled || (status == .unknown && application.latestSigned != nil) {
                         Button("打开应用") { UIApplication.openApp(with: identifier) }
+                    }
+                    if let app = application.latestSigned {
                         if let cert = Storage.shared.getCertificate(from: app) {
-                            LabeledContent("当前证书", value: cert.nickname ?? "签名证书")
+                            LabeledContent("本地签名包证书", value: cert.nickname ?? "签名证书")
                             if let date = cert.expiration { LabeledContent("证书有效期", value: date.formatted(date: .abbreviated, time: .omitted)) }
                             if !AppOperations.isValid(cert) { Label("需重新签名", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
                         }
@@ -103,7 +108,7 @@ struct ApplicationDetailView: View {
                     Button("检查其他来源") { Task { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, syncManagedSources: true) } }
                 } header: { Text("软件源版本") } footer: { Text("更新从启用源中选择较新版本。同版本优先当前来源，也可以主动选择其他来源或旧版本。") }
                 Section {
-                    ForEach(packages, id: \.uuid) { package in packageRow(package, current: application.primary.uuid == package.uuid) }
+                    ForEach(packages, id: \.uuid) { package in packageRow(package, primary: application.primary.uuid == package.uuid) }
                 } header: { Text("本地包与历史版本 · \(packages.count)") } footer: {
                     Text("所有本地包均可手动删除，包括软件源下载包。删除保留软件源订阅，不会卸载桌面应用；正在处理或待完成安装的包会保留供重试。")
                 }
@@ -119,12 +124,12 @@ struct ApplicationDetailView: View {
         .packageDeletionConfirmation($deleting)
     }
 
-    private func packageRow(_ app: any AppInfoPresentable, current: Bool) -> some View {
+    private func packageRow(_ app: any AppInfoPresentable, primary: Bool) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Text("\(app.version ?? "未知版本") · \(app.isSigned ? "已签名" : "未签名")").font(.subheadline.weight(.semibold))
                 Spacer()
-                if current { Text("当前").font(.caption).foregroundStyle(.tint) }
+                if primary { Text(app.isSigned ? "最近签名" : "最近导入").font(.caption).foregroundStyle(.tint) }
             }
             Text(AppOperations.sourceName(app) + (AppOperations.sourceStatus(app).map { " · " + $0 } ?? "")).font(.caption).foregroundStyle(.secondary)
             if let date = app.date { Text(date.formatted()).font(.caption2).foregroundStyle(.secondary) }

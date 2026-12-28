@@ -133,7 +133,7 @@ struct UpdateManagerRegression {
         let sortedApplications = AppInventory.applications([unknown, older, newer], sourceUpdateDates: manager.sourceUpdateDates)
         precondition(sortedApplications.map(\.id) == [newer.identifier!, older.identifier!, unknown.identifier!], "Sort all cards by current source publication date, with unknown dates last")
         precondition(manager.update(for: older) == nil && manager.sourceUpdateDates[older.identifier!] != nil, "Up-to-date applications still have source dates")
-        precondition(sortedApplications.first?.installed == nil, "Pending applications participate in the same sorting")
+        precondition(sortedApplications.first?.latestSigned == nil, "Pending applications participate in the same sorting")
         manager.setHeld(true, for: newer.identifier!)
         await manager.checkForUpdates(sources: [source], localApps: [unknown, older, newer])
         precondition(manager.update(for: newer) == nil && manager.sourceUpdateDates[newer.identifier!] != nil, "Holding updates must not remove sorting dates")
@@ -387,7 +387,7 @@ struct UpdateManagerRegression {
         let pendingHigher = LocalApp(uuid: "pending-higher", version: "3.0", source: nil, isSigned: false, date: Date(timeIntervalSince1970: 300))
         let inventory = [manualCurrent, priorHigher, pendingHigher]
         precondition(AppInventory.applications(inventory).count == 1)
-        precondition(AppInventory.applications(inventory)[0].installed?.uuid == manualCurrent.uuid, "Latest signature wins, including deliberate downgrade; imports do not change installed version")
+        precondition(AppInventory.applications(inventory)[0].latestSigned?.uuid == manualCurrent.uuid, "Latest signature wins, including deliberate downgrade; imports do not change the signed baseline")
         var aVersion = "1.1", bVersion = "1.2"
         FixtureProtocol.response = { request in
             let isA = request.url == multiA.sourceURL

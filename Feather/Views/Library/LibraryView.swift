@@ -4,7 +4,9 @@ import CoreData
 import NimbleViews
 
 struct LibraryView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var personal = PersonalSigning.shared
+    @ObservedObject private var direct = DirectInstallation.shared
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
@@ -17,6 +19,7 @@ struct LibraryView: View {
     @State private var urlText = ""
     @State private var replacement: CertificateReplacementRequest?
     @State private var deletion: AppPackageDeletion.Request?
+    @State private var installationRefreshID = UUID()
     @FetchRequest(entity: Signed.entity(), sortDescriptors: [NSSortDescriptor(keyPath: \Signed.date, ascending: false)], animation: .snappy)
     private var signed: FetchedResults<Signed>
     @FetchRequest(entity: Imported.entity(), sortDescriptors: [NSSortDescriptor(keyPath: \Imported.date, ascending: false)], animation: .snappy)
@@ -26,12 +29,17 @@ struct LibraryView: View {
         AppInventory.applications(signed.map { $0 as any AppInfoPresentable } + imported.map { $0 as any AppInfoPresentable },
             sourceUpdateDates: updates.sourceUpdateDates)
     }
-    private var pending: Int { applications.filter { $0.installed == nil }.count }
+    private func isPending(_ application: ManagedApplication) -> Bool {
+        let status = direct.installedApplications.status(for: application.id)
+        return status == .notInstalled || (status == .unknown && application.latestSigned == nil)
+    }
+
+    private var pending: Int { applications.filter(isPending).count }
     private var filtered: [ManagedApplication] {
         applications.filter {
             (scope != "updates" || updates.update(for: $0.primary) != nil) &&
             (scope != "expiring" || personal.due.map(\.id).contains($0.id)) &&
-            (scope != "pending" || $0.installed == nil) &&
+            (scope != "pending" || isPending($0)) &&
             (search.isEmpty || ($0.primary.name ?? "").localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search))
         }
     }
@@ -45,6 +53,8 @@ struct LibraryView: View {
 
     var body: some View {
         let filtered = self.filtered
+        let query = InstallationQuery(identifiers: Set(applications.compactMap(\.deviceIdentifier)),
+            canQuery: scenePhase == .active && !direct.installing, refreshID: installationRefreshID)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
@@ -99,8 +109,8 @@ struct LibraryView: View {
                     }
                     ForEach(unknownDownloads) { WSDownloadCard(download: $0) }
                     addApp
-                    if applications.contains(where: { $0.installed != nil }) {
-                        Button("批量更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: applications.compactMap { $0.installed }.filter(AppOperations.isAllowed)) }
+                    if applications.contains(where: { $0.latestSigned != nil }) {
+                        Button("批量更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)) }
                             .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                     }
                 }
@@ -110,7 +120,10 @@ struct LibraryView: View {
             .background(WSSurface.background)
             .toolbar(.hidden, for: .navigationBar)
             // The manager owns the check; refresh-task cancellation only affects this waiter.
-            .refreshable { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, syncManagedSources: true) }
+            .refreshable {
+                installationRefreshID = UUID()
+                await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, syncManagedSources: true)
+            }
             .sheet(isPresented: $importing) {
                 FileImporterRepresentableView(allowedContentTypes: [.ipa, .tipa], allowsMultipleSelection: true, onDocumentsPicked: { urls in
                     for url in urls {
@@ -133,6 +146,15 @@ struct LibraryView: View {
             .packageDeletionConfirmation($deletion)
             .task { access.cleanupDeletedSubscriptions() }
         }
+        .task(id: query) {
+            if query.canQuery { await direct.refreshInstalledApplications(for: query.identifiers) }
+        }
+    }
+
+    private struct InstallationQuery: Equatable {
+        let identifiers: Set<String>
+        let canQuery: Bool
+        let refreshID: UUID
     }
 
     private var emptyTitle: String {
@@ -166,6 +188,7 @@ struct LibraryView: View {
     private func applicationCard(_ application: ManagedApplication) -> some View {
         let app = application.primary
         let update = updates.update(for: app)
+        let status = direct.installedApplications.status(for: application.id)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
                 FRAppIconView(app: app, size: 57)
@@ -175,12 +198,13 @@ struct LibraryView: View {
                         Text("个人签名 · \(record.expires.formatted(date: .abbreviated, time: .omitted)) 到期")
                             .font(.caption).foregroundStyle(record.expires.timeIntervalSinceNow < personal.threshold ? Color.orange : Color.secondary)
                     }
-                    Text("\(application.installed == nil ? "待安装" : "已安装") · \(app.version ?? "未知版本")")
+                    Text(status.label)
                         .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("application-installation-status-\(application.id)")
                     Text(AppOperations.sourceName(app) + (AppOperations.sourceStatus(app).map { " · " + $0 } ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
                     if let update {
-                        Text("\(app.version ?? "") → \(update.remoteVersion) · \(update.sourceProvenance.sourceRepositoryName ?? "软件源")")
+                        Text("软件源版本 \(update.remoteVersion) · \(update.sourceProvenance.sourceRepositoryName ?? "软件源")")
                             .font(.caption).foregroundStyle(Color.accentColor)
                         if cached(update) { Text("新版已下载").font(.caption).foregroundStyle(.secondary) }
                     }
@@ -189,7 +213,7 @@ struct LibraryView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                action(application, update: update)
+                action(application, status: status, update: update)
             }
             if let error = signer.installErrors[application.id] { Text(error).font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if let download = download(for: application) { WSDownloadCard(download: download) }
@@ -204,7 +228,7 @@ struct LibraryView: View {
         .accessibilityIdentifier("application-\(application.id)")
     }
 
-    @ViewBuilder private func action(_ application: ManagedApplication, update: AppUpdate?) -> some View {
+    @ViewBuilder private func action(_ application: ManagedApplication, status: DeviceInstallationSnapshot.Status, update: AppUpdate?) -> some View {
         if let job = signer.currentJob, job.appIdentifier == application.id {
             VStack(spacing: 5) { ProgressView(); Text(signer.currentPhase).font(.caption2).foregroundStyle(.secondary) }
         } else if access.hasActiveApplication(application.id) {
@@ -214,15 +238,22 @@ struct LibraryView: View {
         } else if let download = download(for: application) {
             DownloadCompactProgressView(download: download)
         } else if let update {
-            WSSearchCapsuleButton(title: signer.installErrors[application.id] == nil ? "Update" : "重试更新") { AppOperations.update(update) }
-        } else if let installed = application.installed {
-            if signer.installErrors[application.id] != nil, let signed = installed as? Signed, AppOperations.isAllowed(signed) {
+            let title = status == .notInstalled ? "安装新版" : "Update"
+            WSSearchCapsuleButton(title: signer.installErrors[application.id] == nil ? title : "重试更新") { AppOperations.update(update) }
+        } else if let signed = application.latestSigned as? Signed {
+            if signer.installErrors[application.id] != nil, AppOperations.isAllowed(signed) {
                 WSSearchCapsuleButton(title: "重试安装") { signer.enqueueInstall(app: signed) }
-            } else if let cert = Storage.shared.getCertificate(from: installed), !AppOperations.isValid(cert), AppOperations.isAllowed(installed) {
-                WSSearchCapsuleButton(title: "重新签名") { replacement = CertificateReplacementRequest(apps: [installed]) }
-            } else {
+            } else if let cert = Storage.shared.getCertificate(from: signed), !AppOperations.isValid(cert), AppOperations.isAllowed(signed) {
+                WSSearchCapsuleButton(title: "重新签名") { replacement = CertificateReplacementRequest(apps: [signed]) }
+            } else if status != .notInstalled {
                 WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }
+            } else if AppOperations.isAllowed(signed) {
+                WSSearchCapsuleButton(title: "Install") { signer.enqueueInstall(app: signed) }
+            } else {
+                Image(systemName: "pause.circle").foregroundStyle(.secondary)
             }
+        } else if status.isInstalled {
+            WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }
         } else if AppOperations.isAllowed(application.primary) {
             WSSearchCapsuleButton(title: "Install") { signer.enqueue(app: application.primary, force: true) }
         } else {

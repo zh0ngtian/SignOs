@@ -286,7 +286,7 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         sourceOutput.originalIdentifier = prepared.originalIdentifier
         SourceAccessManager.shared.signedResults[sourceImport.uuid!] = sourceOutput.uuid!
         let grouped = AppInventory.applications([sourceImport, sourceOutput])
-        precondition(grouped.count == 1 && grouped[0].packages.count == 2 && grouped[0].installed?.uuid == sourceOutput.uuid, "The original input belongs to the target app without another pending card")
+        precondition(grouped.count == 1 && grouped[0].packages.count == 2 && grouped[0].latestSigned?.uuid == sourceOutput.uuid, "The original input belongs to the target app without another pending card")
         let originalSigned = signed("original-identity", identifier: "fixture.source")
         precondition(AppInventory.applications([sourceImport, sourceOutput, originalSigned, clone]).count == 3, "Different signed identities and clones stay independent")
         var temporary = prepared; temporary.appIdentifier = "fixture.temporary"
@@ -313,7 +313,7 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         try await waitUntil { manager.currentJob == nil }
         preferences.save("fixture.source.next", for: "fixture.source")
         let moved = AppInventory.applications([sourceImport, sourceOutput])
-        precondition(moved.count == 2 && moved.first { $0.id == "fixture.source.next" }?.installed == nil, "A changed preference must not relabel an existing signature as installed")
+        precondition(moved.count == 2 && moved.first { $0.id == "fixture.source.next" }?.latestSigned == nil, "A changed preference must not move the existing signature to another bundle ID")
         UserDefaults.standard.set(0, forKey: "Feather.installationMethod")
         let personal = signed("personal", identifier: "fixture.personal")
         manager.enqueueInstall(app: personal)

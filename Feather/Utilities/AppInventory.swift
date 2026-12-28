@@ -3,8 +3,9 @@ import Foundation
 struct ManagedApplication: Identifiable {
     let id: String
     let packages: [any AppInfoPresentable]
-    var installed: (any AppInfoPresentable)? { packages.first { $0.isSigned } }
-    var primary: any AppInfoPresentable { installed ?? packages[0] }
+    var latestSigned: (any AppInfoPresentable)? { packages.first { $0.isSigned } }
+    var primary: any AppInfoPresentable { latestSigned ?? packages[0] }
+    var deviceIdentifier: String? { primary.identifier.map { _ in id } }
 }
 
 @MainActor

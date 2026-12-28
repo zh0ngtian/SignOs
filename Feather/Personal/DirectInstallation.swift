@@ -9,8 +9,10 @@ final class DirectInstallation: ObservableObject {
     @Published private(set) var status = ""
     @Published var remind = false
     @Published private(set) var installing = false
+    @Published private(set) var installedApplications = DeviceInstallationSnapshot()
     var locked = false
     private var callback: HotspotLink.Callback?
+    private var installationQuery = UUID()
     private var monitor = NWPathMonitor()
     private var scheme: String {
         Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
@@ -89,6 +91,8 @@ final class DirectInstallation: ObservableObject {
     func removePair() throws {
         try PersonalKeychain.write(nil, "lockdown")
         hasImportedPair = false
+        installationQuery = UUID()
+        installedApplications = .init()
     }
 
     func importPairCopy(_ url: URL) async throws {
@@ -99,6 +103,8 @@ final class DirectInstallation: ObservableObject {
         _ = try await PersonalBridge.request("validatePair", ["pair": bytes.base64EncodedString()])
         try PersonalKeychain.write(bytes, "lockdown")
         hasImportedPair = true
+        installationQuery = UUID()
+        installedApplications = .init()
         status = "已导入，请测试直连"
     }
 
@@ -106,16 +112,38 @@ final class DirectInstallation: ObservableObject {
         let host: String
         let udid: String
 
-        @MainActor func send(_ op: String, bundle: String, fields: [String: String] = [:]) async throws -> PersonalReply
-        {
+        @MainActor func send(_ op: String, bundle: String? = nil, fields: [String: String] = [:],
+                             bundles: [String]? = nil) async throws -> PersonalReply {
             guard DirectInstallation.shared.addresses().contains(host) else { throw PersonalFailure("网络已变化，请重试") }
             var request = fields
             request["pair"] = try DirectInstallation.pair().base64EncodedString()
             request["host"] = host
-            request["bundle"] = bundle
+            if let bundle { request["bundle"] = bundle }
             request["device"] = udid
-            return try await PersonalBridge.request(op, request)
+            return try await PersonalBridge.request(op, request, bundles: bundles)
         }
+    }
+
+    func refreshInstalledApplications(for identifiers: Set<String>) async {
+        guard !Task.isCancelled else { return }
+        let query = UUID()
+        installationQuery = query
+        guard !identifiers.isEmpty else {
+            installedApplications = .init()
+            return
+        }
+
+        let snapshot: DeviceInstallationSnapshot
+        do {
+            let link = try await connect(interactive: false)
+            let reply = try await link.send("installedApps", bundles: identifiers.sorted())
+            guard let applications = reply.installedApps else { throw PersonalFailure("无法确认安装状态") }
+            snapshot = DeviceInstallationSnapshot(queriedIdentifiers: identifiers, applications: applications)
+        } catch {
+            snapshot = .init()
+        }
+        guard !Task.isCancelled, installationQuery == query else { return }
+        installedApplications = snapshot
     }
 
     func connect(interactive: Bool, afterHotspot: Bool = false) async throws -> Connection {
@@ -140,6 +168,7 @@ final class DirectInstallation: ObservableObject {
         }
         var failure: Error = PersonalFailure("请接入 Wi-Fi 或打开个人热点，并保持无线局域网开关开启")
         for host in hosts {
+            try Task.checkCancellation()
             do {
                 let response = try await PersonalBridge.request("probe", ["host": host, "pair": pair])
                 if let udid = response.udid {

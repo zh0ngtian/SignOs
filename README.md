@@ -35,6 +35,8 @@ contributors for their work, this wouldn't exist without them.
 7. 在没有 Wi-Fi 网络时可从个人签名页面分享 「SignOs 热点助手」 到「文件」，打开添加并保留名称。套餐需要支持个人热点，无线局域网开关需保持开启。用户主动发起任务时才允许跳转快捷指令，返回后检查实际连接。重启和关闭热点均要用户操作，会中断其他设备的连接。包内资源 [SignOsHotspot.shortcut](Feather/Resources/SignOsHotspot.shortcut) 分享时恢复中文名。可在 Mac 上用 `python3 PersonalSigning/hotspot.py` 重新生成签名快捷指令。
 8. 自动续签受 iOS 后台调度、联网、设备解锁、Apple 授权和配对有效性限制，不保证准时。应用锁开启时请在前台手动续签。快捷指令可查询即将到期的应用和剩余天数、测试直连、续签全部或指定应用。后台和快捷指令动作都不会主动开关热点。
 
+应用页和详情按实际 Bundle ID 读取本机安装状态、版本与构建号。打开应用页、返回前台、下拉刷新或结束直连安装后会重新查询，使用当前可用的直连地址。没有配对或直连不可用时显示「无法确认安装状态」。本地签名包和历史版本仍可在详情查看。
+
 从软件源获取新 App 时，若已开启自动签名，而且 Apple 账号个人签名和本地 P12 证书都可用，会先询问本次使用哪种方式。只有一种可用时直接使用。两种都不可用时先下载，之后可手动签名。个人签名需要已选团队和导入的配对文件。本地证书沿用当前选中的有效证书，缺少有效选择时按已有规则选取证书。当前任务的选择随下载进度保存，已有 App 的更新沿用原签名身份。
 
 **热点助手返回时**，SignOs 会区分运行成功、取消、运行失败和未收到结果。如果「快捷指令」返回错误详情，直连设置会显示这条详情。开启成功后会等待本机 Wi-Fi 或热点地址就绪，再用配对文件实际探测连接。
@@ -581,7 +583,9 @@ retry action available. The state regression checks can be run on macOS with:
 ```sh
 xcrun swiftc Feather/Utilities/OneViewPhase.swift Tests/OneViewPhaseRegression.swift -o /tmp/signos-phase-regression
 /tmp/signos-phase-regression
-rm /tmp/signos-phase-regression
+xcrun swiftc Feather/Utilities/DeviceInstallationSnapshot.swift Tests/DeviceInstallationSnapshotRegression.swift -o /tmp/signos-device-status-regression
+/tmp/signos-device-status-regression
+rm /tmp/signos-phase-regression /tmp/signos-device-status-regression
 ```
 
 Installation cleanup regression uses the production retention policy and storage

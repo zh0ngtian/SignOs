@@ -125,6 +125,16 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
     if op == "probe" {
         return Ok(result);
     }
+    if op == "installedApps" {
+        let bundles: Vec<String> = serde_json::from_value(q["bundles"].clone())?;
+        let mut installer = InstallationProxyClient::connect_rsd(&mut tunnel, &mut rsd).await?;
+        let apps = installer
+            .get_apps(Some("User"), Some(bundles.clone()))
+            .await
+            .context(Message("查询已安装应用失败"))?;
+        result["installedApps"] = installed_versions(&bundles, &apps)?;
+        return Ok(result);
+    }
     let bundle = field(q, "bundle")?;
     if op == "install" {
         let mut afc = AfcClient::connect_rsd(&mut tunnel, &mut rsd)
@@ -197,4 +207,69 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
             .collect::<Vec<_>>()
     );
     Ok(result)
+}
+
+fn installed_versions(
+    bundles: &[String],
+    apps: &HashMap<String, plist::Value>,
+) -> Result<Value, Report> {
+    let mut versions = serde_json::Map::new();
+    for bundle in bundles {
+        let Some(app) = apps.get(bundle) else {
+            continue;
+        };
+        let info = app
+            .as_dictionary()
+            .ok_or_else(|| report!(Message("设备返回的应用信息无法识别")))?;
+        let read = |key| info.get(key).and_then(plist::Value::as_string);
+        versions.insert(
+            bundle.clone(),
+            json!({"version": read("CFBundleShortVersionString"), "build": read("CFBundleVersion")}),
+        );
+    }
+    Ok(Value::Object(versions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_versions_report_device_metadata_for_requested_bundle_ids() {
+        let dictionary =
+            |fields: &[(&str, &str)]| plist::Value::Dictionary(fields.iter().copied().collect());
+        let apps = HashMap::from([
+            (
+                "example.clone".into(),
+                dictionary(&[
+                    ("CFBundleShortVersionString", "1.0"),
+                    ("CFBundleVersion", "12"),
+                ]),
+            ),
+            ("example.no-version".into(), dictionary(&[])),
+            (
+                "example.original".into(),
+                dictionary(&[("CFBundleShortVersionString", "2.0")]),
+            ),
+        ]);
+        let bundles = [
+            "example.clone".into(),
+            "example.no-version".into(),
+            "example.absent".into(),
+        ];
+        assert_eq!(
+            installed_versions(&bundles, &apps).unwrap(),
+            json!({
+                "example.clone": {"version":"1.0", "build":"12"},
+                "example.no-version": {"version":null, "build":null},
+            })
+        );
+        assert!(
+            installed_versions(
+                &["example.clone".into()],
+                &HashMap::from([("example.clone".into(), plist::Value::Boolean(false)),])
+            )
+            .is_err()
+        );
+    }
 }

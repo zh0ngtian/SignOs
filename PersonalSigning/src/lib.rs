@@ -165,7 +165,7 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
         HashMap::new()
     })));
     let seconds = match op {
-        "probe" => 10,
+        "probe" | "installedApps" => 10,
         "install" => 1200,
         "login" => 240,
         _ => 90,
@@ -174,7 +174,7 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
         tokio::time::timeout(Duration::from_secs(seconds), async {
             match op {
                 "login" | "quota" | "prepare" | "renew" => account(&q, vault.clone(), prompt).await,
-                "validatePair" | "probe" | "inspect" | "install" | "refresh" => {
+                "validatePair" | "probe" | "installedApps" | "inspect" | "install" | "refresh" => {
                     device::perform(&q).await
                 }
                 _ => bail!(Message("不支持的操作")),
