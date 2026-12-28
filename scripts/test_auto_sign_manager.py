@@ -33,6 +33,7 @@ def main():
         binary = app / "AutoSignManagerRegression"
         subprocess.run(common + ["-I", str(output), *[str(ROOT / source) for source in [
             "Feather/Backend/Observable/AutoSignManager.swift",
+            "Feather/Utilities/SourceSigningChoice.swift",
             "Feather/Utilities/AppBundleIdentifierPreferences.swift",
             "Feather/Utilities/ApplicationSigningOptions.swift",
             "Feather/Utilities/ManualSigningFlow.swift",

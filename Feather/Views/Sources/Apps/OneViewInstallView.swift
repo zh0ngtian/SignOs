@@ -56,6 +56,51 @@ struct OneViewTracker {
 	}
 }
 
+private struct SourceGetButton<Label: View>: View {
+    let url: URL?
+    let id: String
+    let provenance: SourceAppProvenance?
+    let onStart: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var choices: [SourceSigningChoice] = []
+    @State private var choosing = false
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            let available = AppOperations.sourceSigningChoices(for: provenance) ?? []
+            if available.count > 1 {
+                choices = available
+                choosing = true
+            } else {
+                obtain(using: available.first)
+            }
+        } label: {
+            label()
+        }
+        .disabled(url == nil)
+        .confirmationDialog("选择签名方式", isPresented: $choosing, titleVisibility: .visible) {
+            ForEach(choices, id: \.self) { choice in
+                switch choice {
+                case .personal:
+                    Button("Apple 账号个人签名") { obtain(using: choice) }
+                case .localCertificate:
+                    Button("本地证书签名") { obtain(using: choice) }
+                case .downloadOnly:
+                    EmptyView()
+                }
+            }
+            Button(.localized("Cancel"), role: .cancel) {}
+        }
+    }
+
+    private func obtain(using choice: SourceSigningChoice?) {
+        guard let url, AppOperations.obtain(url: url, id: id, provenance: provenance, signingChoice: choice) else { return }
+        onStart()
+    }
+}
+
 // MARK: - Inline Get button (lists & carousels)
 struct WSOneViewGetButton: View {
 	let idleTitle: String
@@ -105,18 +150,10 @@ struct WSOneViewGetButton: View {
 			let phase: OneViewPhase = (phase == .idle && _tappedGet) ? .preparing : phase
 			switch phase {
 			case .idle:
-				Button {
-					UIImpactFeedbackGenerator(style: .light).impactOccurred()
+				SourceGetButton(url: app.currentDownloadUrl, id: app.currentUniqueId, provenance: _provenance(), onStart: {
 					_tappedGet = true
-					if let url = app.currentDownloadUrl {
-						_startedAt = Date()
-						AppOperations.obtain(
-							url: url,
-							id: app.currentUniqueId,
-							provenance: _provenance()
-						)
-					}
-				} label: {
+					_startedAt = Date()
+				}) {
 					WSSearchCapsuleLabel(title: updateManager.hasUpdate(for: app, sourceURL: sourceURL) ? "Update" : idleTitle)
 						.frame(minHeight: 44)
 				}
@@ -402,27 +439,21 @@ extension OneViewInstallView {
 		VStack(spacing: 14) {
 			switch phase {
 			case .idle, .needsSign:
-				Button {
+				let label = _prominentButton(
+					title: phase == .needsSign ? "Sign & Install" :
+						(updateManager.hasUpdate(for: app, sourceURL: sourceURL) ? "Update" : "Get"),
+					systemImage: "arrow.down.circle.fill",
+					color: .accentColor
+				)
+				Group {
 					if phase == .needsSign, let imported = _newestImported {
-						// signing automation is off — hand it to the sign flow
-						_dismissAndPresentSign(imported)
-						return
+						Button { _dismissAndPresentSign(imported) } label: { label }
+					} else {
+						SourceGetButton(url: app.currentDownloadUrl, id: app.currentUniqueId, provenance: _provenance(), onStart: {
+							_tappedGet = true
+							_startedAt = Date()
+						}) { label }
 					}
-					_tappedGet = true
-					if let url = app.currentDownloadUrl {
-						AppOperations.obtain(
-							url: url,
-							id: app.currentUniqueId,
-							provenance: _provenance()
-						)
-					}
-				} label: {
-					_prominentButton(
-						title: phase == .needsSign ? "Sign & Install" :
-							(updateManager.hasUpdate(for: app, sourceURL: sourceURL) ? "Update" : "Get"),
-						systemImage: "arrow.down.circle.fill",
-						color: .accentColor
-					)
 				}
 				.buttonStyle(.plain)
 

@@ -62,6 +62,7 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
 @MainActor final class OptionsManager { static let shared = OptionsManager(); var options = Options() }
 @MainActor enum AppOperations {
     static var disabled = Set<String>()
+    static var availableSourceCertificate: CertificatePair?
     static func isAllowed(_ app: AppInfoPresentable) -> Bool { !disabled.contains(app.uuid ?? "") }
     static func packages() -> [any AppInfoPresentable] { [] }
     static func signedResult(for app: AppInfoPresentable) -> Signed? {
@@ -70,6 +71,9 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
     }
     static func resumeDeferredUpdates() {}
     static func certificate(for app: AppInfoPresentable, targetIdentifier: String? = nil) -> CertificatePair? { CertificatePair() }
+    static func sourceCertificate(uuid: String) -> CertificatePair? {
+        availableSourceCertificate.flatMap { $0.uuid == uuid ? $0 : nil }
+    }
     static func signingError(for app: AppInfoPresentable, certificate: CertificatePair?, targetIdentifier: String? = nil) -> String? { nil }
 }
 @MainActor final class SourceAccessManager {
@@ -90,8 +94,10 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
 @MainActor enum FR {
     static var signCalls = 0; static var completion: ((Error?) -> Void)?
     static var lastOptions: Options?
+    static var lastCertificate: CertificatePair?
     static func signPackageFile(_ app: AppInfoPresentable, using: Options, icon: String?, certificate: CertificatePair?, completion: @escaping (Error?) -> Void) {
         signCalls += 1; self.completion = completion; lastOptions = using
+        lastCertificate = certificate
     }
 }
 @MainActor final class AutoUpdateManager {
@@ -124,9 +130,14 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
 }
 @MainActor final class PersonalSigning {
     static let shared = PersonalSigning()
-    func usesAccount(_ id: String) -> Bool { false }
-    func sign(_ app: AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool) async throws -> Signed {
-        preconditionFailure("Unexpected account operation")
+    var automatic = false
+    var receivedIdentity: SourceSigningChoice.PersonalIdentity?
+    func usesAccount(_ id: String) -> Bool { automatic }
+    func sign(_ app: AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool,
+              identity: SourceSigningChoice.PersonalIdentity? = nil) async throws -> Signed {
+        precondition(identity != nil && interactive, "Source signing must supply the chosen account and team")
+        receivedIdentity = identity
+        throw NSError(domain: "fixture.personal", code: 1)
     }
     func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" }
     func installed(_ app: AppInfoPresentable) { confirmed.append(app.uuid!) }
@@ -316,6 +327,34 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         ArchiveHandler.finish()
         try await waitUntil { manager.currentJob == nil }
         precondition(PersonalSigning.shared.confirmed == ["personal"] && Storage.shared.cleaned.last == "personal")
+
+        let newApp = Imported(context: Storage.shared.context)
+        newApp.uuid = "new-source-app"; newApp.identifier = "fixture.new"; newApp.name = "New Source App"
+        Storage.shared.metadata[newApp.uuid!] = Metadata(sourceVersionID: "source|new|1")
+        manager.isAutoSignEnabled = true
+        PersonalSigning.shared.automatic = true
+        let certificate = CertificatePair(); certificate.uuid = "chosen"
+        AppOperations.availableSourceCertificate = certificate
+        manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .localCertificate(certificate.uuid))
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.lastCertificate === certificate && PersonalSigning.shared.receivedIdentity == nil)
+        manager.cancelPending { $0.uuid == newApp.uuid }
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+        let signCalls = FR.signCalls
+
+        manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .localCertificate("removed"))
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(FR.signCalls == signCalls && PersonalSigning.shared.receivedIdentity == nil)
+        precondition(manager.installErrors[newApp.identifier!] != nil)
+
+        PersonalSigning.shared.automatic = false
+        let chosenAccount = SourceSigningChoice.PersonalIdentity(email: "fixture@example.com", team: "FIXTURE")
+        manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .personal(chosenAccount))
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(PersonalSigning.shared.receivedIdentity == chosenAccount && FR.signCalls == signCalls)
+        manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .downloadOnly)
+        precondition(manager.queue.isEmpty)
         print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping and independent signed identities/clones")
         fflush(stdout)
     }

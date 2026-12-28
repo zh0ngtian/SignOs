@@ -163,10 +163,11 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 					let identifier = autoIdentifier,
 					AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier)
 				{
-					AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID, force: _download?.targetAppUUID != nil && !isAutoUpdateDownload)
+					AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID)
 				}
 			} else {
-				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID, force: _download?.targetAppUUID != nil && !isAutoUpdateDownload)
+				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID,
+				                                       force: _download?.targetAppUUID != nil, signingChoice: _download?.signingChoice)
 			}
 		}
 		// Subscription removal can race with an import that has already started.

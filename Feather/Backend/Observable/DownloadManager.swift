@@ -14,6 +14,7 @@ final class DownloadManager: NSObject, ObservableObject {
         let id: String
         let provenance: SourceAppProvenance?
         let targetAppUUID: String?
+        let signingChoice: SourceSigningChoice?
     }
     private let store: DownloadTransferStore?
     private let transport = HTTPRangeTransfer()
@@ -61,7 +62,8 @@ final class DownloadManager: NSObject, ObservableObject {
 
     private func makeDownload(_ record: DownloadCheckpoint, context: Context) -> Download {
         Download(id: context.id, url: record.url, sourceProvenance: context.provenance,
-                 targetAppUUID: context.targetAppUUID, checkpointID: record.id, transferDirectory: store?.directory(record.id))
+                 targetAppUUID: context.targetAppUUID, signingChoice: context.signingChoice,
+                 checkpointID: record.id, transferDirectory: store?.directory(record.id))
     }
 
     private func makeEngine(_ record: DownloadCheckpoint, store: DownloadTransferStore) -> SegmentedDownloadEngine {
@@ -69,7 +71,7 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func startDownload(from url: URL, id: String = UUID().uuidString, sourceProvenance: SourceAppProvenance? = nil,
-                       targetAppUUID: String? = nil) -> Download {
+                       targetAppUUID: String? = nil, signingChoice: SourceSigningChoice? = nil) -> Download {
         if let existing = downloads.first(where: {
             $0.url == url && ($0.sourceProvenance != nil) == (sourceProvenance != nil)
                 && $0.sourceProvenance?.sourceVersionID == sourceProvenance?.sourceVersionID && $0.targetAppUUID == targetAppUUID
@@ -77,7 +79,7 @@ final class DownloadManager: NSObject, ObservableObject {
             resumeDownload(existing)
             return existing
         }
-        let context = Context(id: id, provenance: sourceProvenance, targetAppUUID: targetAppUUID)
+        let context = Context(id: id, provenance: sourceProvenance, targetAppUUID: targetAppUUID, signingChoice: signingChoice)
         do {
             guard let store else { throw DownloadTransferFailure.interrupted("下载缓存不可用，暂时无法开始下载。") }
             let record = DownloadCheckpoint(id: UUID(), url: url, context: try JSONEncoder().encode(context), fileName: url.lastPathComponent)
@@ -91,7 +93,8 @@ final class DownloadManager: NSObject, ObservableObject {
         } catch {
             AppLogger(category: "下载").error("无法创建下载：\(error.localizedDescription)")
             AppOperations.showError("无法保存下载记录，请检查剩余空间。")
-            let failed = Download(id: id, url: url, sourceProvenance: sourceProvenance, targetAppUUID: targetAppUUID)
+            let failed = Download(id: id, url: url, sourceProvenance: sourceProvenance,
+                                  targetAppUUID: targetAppUUID, signingChoice: signingChoice)
             failed.state = .failed
             return failed
         }

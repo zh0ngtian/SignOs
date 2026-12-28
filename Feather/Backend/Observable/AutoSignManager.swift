@@ -38,6 +38,7 @@ final class AutoSignManager: ObservableObject {
 		var installOnly = false
         var personal = false
         var interactive = false
+        var signingChoice: SourceSigningChoice? = nil
 	}
 
 	@Published private(set) var queue: [Job] = []
@@ -153,15 +154,23 @@ final class AutoSignManager: ObservableObject {
 
 	/// Resolves an imported app by uuid and queues it. Safe to call for
 	/// every import: duplicates and already signed apps are filtered.
-	func enqueueImported(uuid: String, targetAppUUID: String? = nil, force: Bool = false) {
-		guard force || isAutoSignEnabled else { return }
+	func enqueueImported(uuid: String, targetAppUUID: String? = nil, force: Bool = false,
+	                     signingChoice: SourceSigningChoice? = nil) {
+		guard signingChoice != .downloadOnly, force || isAutoSignEnabled else { return }
 
 		let request: NSFetchRequest<Imported> = Imported.fetchRequest()
 		request.predicate = NSPredicate(format: "uuid == %@", uuid)
 		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return }
 
         let baseline = targetAppUUID.flatMap { _resolveApp(uuid: $0) }
-        let options = AppOperations.signingOptions(for: app, updating: baseline)
+        var options = AppOperations.signingOptions(for: app, updating: baseline)
+        if let signingChoice {
+            guard AppOperations.isAllowed(app) else { return }
+            options.signingOption = .default
+            enqueue(job: Job(appUUID: uuid, reason: .autoSign, appIdentifier: options.appIdentifier ?? app.identifier,
+                             appName: options.appName ?? app.name, options: options, interactive: true, signingChoice: signingChoice))
+            return
+        }
         let cert = AppOperations.certificate(for: baseline ?? app, targetIdentifier: options.appIdentifier)
         enqueue(app: app, reason: targetAppUUID == nil ? .autoSign : .autoUpdate, certificate: cert, options: options, force: force)
 	}
@@ -215,11 +224,13 @@ final class AutoSignManager: ObservableObject {
 		}
 
 		let options = job.options ?? OptionsManager.shared.options
-		if job.personal || (job.reason != .renewal && options.signingOption == .default &&
-            PersonalSigning.shared.usesAccount(job.appIdentifier ?? "")) {
+        let personalIdentity = job.signingChoice?.personalIdentity
+		if personalIdentity != nil || job.personal || (job.signingChoice == nil && job.reason != .renewal &&
+            options.signingOption == .default && PersonalSigning.shared.usesAccount(job.appIdentifier ?? "")) {
             currentPhase = "正在申请个人签名"
             do {
-                let signed = try await PersonalSigning.shared.sign(app, options: options, explicit: job.personal, interactive: job.interactive)
+                let signed = try await PersonalSigning.shared.sign(app, options: options, explicit: job.personal,
+                                                                  interactive: job.interactive, identity: personalIdentity)
                 guard !suppressedJobs.contains(job.id), AppOperations.isAllowed(signed) else { return }
                 if let uuid = signed.uuid {
                     InstallPackageRetention.shared.schedule(for: uuid,
@@ -238,7 +249,17 @@ final class AutoSignManager: ObservableObject {
             }
             return
         }
-        let certificate = job.certificate ?? _certificate(for: app, options: options)
+        let certificate: CertificatePair?
+        if case .localCertificate(let uuid) = job.signingChoice {
+            guard let selected = AppOperations.sourceCertificate(uuid: uuid) else {
+                lastErrorMessage = "本次选择的本地证书已失效或被移除，请在应用详情重新选择。"
+                if let id = job.appIdentifier ?? app.identifier { installErrors[id] = lastErrorMessage }
+                return
+            }
+            certificate = selected
+        } else {
+            certificate = job.certificate ?? _certificate(for: app, options: options)
+        }
 		if let error = AppOperations.signingError(for: app, certificate: certificate, targetIdentifier: options.appIdentifier) {
 			lastErrorMessage = error
 			if let id = app.identifier { installErrors[id] = error }
@@ -276,14 +297,7 @@ final class AutoSignManager: ObservableObject {
 
 			// one automatic retry — transient failures (locks, disk spikes) recover
 			if job.retryCount < 1 && AppOperations.isAllowed(app) && !suppressedJobs.contains(job.id) {
-				var retry = Job(
-					appUUID: job.appUUID,
-					reason: job.reason,
-					appIdentifier: job.appIdentifier,
-					appName: job.appName,
-					certificate: job.certificate,
-					options: job.options
-				)
+				var retry = job
 				retry.retryCount = job.retryCount + 1
 				enqueue(job: retry)
 				return

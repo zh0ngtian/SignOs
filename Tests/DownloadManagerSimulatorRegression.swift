@@ -26,14 +26,18 @@ struct SourceAppProvenance: Codable, Sendable {
     func updateProgress(for id: String, progress: Double) {}
 }
 @MainActor enum FR {
-    struct Receipt { let bytes: Int; let sha256: String; let provenance: SourceAppProvenance?; let target: String? }
+    struct Receipt {
+        let bytes: Int; let sha256: String; let provenance: SourceAppProvenance?; let target: String?
+        let signingChoice: SourceSigningChoice?
+    }
     static var receipts: [String: Receipt] = [:]
     static var counts: [String: Int] = [:]
     static var callbacks: [String: (Error?) -> Void] = [:]
     static func handlePackageFile(_ url: URL, download: Download, completion: @escaping (Error?) -> Void) {
         let data = try! Data(contentsOf: url)
         receipts[download.id] = Receipt(bytes: data.count, sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
-                                        provenance: download.sourceProvenance, target: download.targetAppUUID)
+                                        provenance: download.sourceProvenance, target: download.targetAppUUID,
+                                        signingChoice: download.signingChoice)
         counts[download.id, default: 0] += 1
         callbacks[download.id] = completion
     }
@@ -70,10 +74,11 @@ struct DownloadManagerSimulatorRegression {
         let fixture = try JSONSerialization.jsonObject(with: await get("/fixture.json", base: base)) as! [String: Any]
         let sha = fixture["sha256"] as! String, changedSHA = fixture["changedSHA256"] as! String
         let size = fixture["bytes"] as! Int
+        let signingChoice = SourceSigningChoice.personal(.init(email: "fixture@example.com", team: "FIXTURE"))
 
         if mode == "prepare-kill" {
             let download = manager.startDownload(from: base.appendingPathComponent("restart.ipa"), id: "restart",
-                sourceProvenance: SourceAppProvenance(), targetAppUUID: "baseline-uuid")
+                sourceProvenance: SourceAppProvenance(), signingChoice: signingChoice)
             try await wait("bytes before forced termination") { download.bytesDownloaded > 262144 }
             print("READY_TO_TERMINATE")
             fflush(nil)
@@ -86,7 +91,7 @@ struct DownloadManagerSimulatorRegression {
             let before = try JSONSerialization.jsonObject(with: await get("/stats", base: base)) as! [String: Any]
             guard let restored = manager.getDownload(by: "restart") else { preconditionFailure("Checkpoint was not restored") }
             precondition(restored.state == .paused && restored.bytesDownloaded > 0 && restored.bytesDownloaded < size)
-            precondition(restored.sourceProvenance?.sourceVersionID == "fixture|1" && restored.targetAppUUID == "baseline-uuid")
+            precondition(restored.sourceProvenance?.sourceVersionID == "fixture|1" && restored.signingChoice == signingChoice)
             try await Task.sleep(for: .milliseconds(250))
             let after = try JSONSerialization.jsonObject(with: await get("/stats", base: base)) as! [String: Any]
             precondition((before["requests"] as! [[String: Any]]).count == (after["requests"] as! [[String: Any]]).count,
@@ -95,13 +100,15 @@ struct DownloadManagerSimulatorRegression {
             try await wait("resumed import") { FR.receipts["restart"] != nil }
             precondition(FR.receipts["restart"]!.bytes == size && FR.receipts["restart"]!.sha256 == sha)
             precondition(FR.receipts["restart"]!.provenance?.sourceVersionID == "fixture|1")
-            precondition(FR.receipts["restart"]!.target == "baseline-uuid")
-            let repeated = manager.startDownload(from: restored.url, id: "duplicate", sourceProvenance: SourceAppProvenance(), targetAppUUID: "baseline-uuid")
+            precondition(FR.receipts["restart"]!.signingChoice == signingChoice)
+            let repeated = manager.startDownload(from: restored.url, id: "duplicate", sourceProvenance: SourceAppProvenance(),
+                                                 signingChoice: .localCertificate("other"))
             precondition(repeated === restored && FR.counts["restart"] == 1)
+            precondition(repeated.signingChoice == signingChoice)
             FR.finish("restart")
             try await wait("restored download cleanup") { manager.downloads.isEmpty }
             precondition(store.load().records.isEmpty)
-            print("PASS: forced process termination, retained partial files, manual resume, provenance, target identity and single import")
+            print("PASS: forced process termination, retained partial files, manual resume, provenance, signing choice and single import")
             return
         }
 
@@ -128,7 +135,8 @@ struct DownloadManagerSimulatorRegression {
         try await complete(failed, manager: manager, sha: sha)
         print("PASS: failure retains downloaded bytes and can continue")
 
-        let unsupported = manager.startDownload(from: base.appendingPathComponent("ignore.ipa"), id: "unsupported")
+        let unsupported = manager.startDownload(from: base.appendingPathComponent("ignore.ipa"), id: "unsupported",
+                                                sourceProvenance: SourceAppProvenance(), targetAppUUID: "baseline-uuid")
         try await wait("unsupported Range prompt") { unsupported.state == .requiresRestart }
         precondition(unsupported.bytesDownloaded == 0)
         manager.resumeDownload(unsupported)
@@ -148,6 +156,7 @@ struct DownloadManagerSimulatorRegression {
         manager.restartDownload(single)
         try await wait("new single stream task") { manager.getDownload(by: "unsupported") !== single }
         try await complete(manager.getDownload(by: "unsupported")!, manager: manager, sha: sha)
+        precondition(FR.receipts["unsupported"]?.target == "baseline-uuid" && FR.receipts["unsupported"]?.signingChoice == nil)
         print("PASS: unsupported resume never silently discards data or starts over")
 
         let mutable = manager.startDownload(from: base.appendingPathComponent("mutable.ipa"), id: "mutable")
@@ -201,6 +210,13 @@ struct DownloadManagerSimulatorRegression {
         let relaunched = DownloadManager(store: store)
         precondition(relaunched.downloads.isEmpty && !FileManager.default.fileExists(atPath: store.directory(committed.id).path))
         print("PASS: committed imports are not imported again after restart")
+        let legacy = DownloadCheckpoint(id: UUID(), url: url,
+            context: try JSONSerialization.data(withJSONObject: ["id": "legacy", "targetAppUUID": "baseline-uuid"]), fileName: "legacy.ipa")
+        try store.save(legacy)
+        let restoredLegacy = DownloadManager(store: store).getDownload(by: "legacy")
+        precondition(restoredLegacy?.state == .paused && restoredLegacy?.targetAppUUID == "baseline-uuid" && restoredLegacy?.signingChoice == nil)
+        try store.remove(legacy.id)
+        print("PASS: older checkpoints restore without a signing choice")
         print("DownloadManagerSimulatorRegression passed")
     }
 }

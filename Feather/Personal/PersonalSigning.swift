@@ -152,7 +152,8 @@ final class PersonalSigning: ObservableObject {
             identity: profile)
     }
 
-    func sign(_ app: any AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool) async throws -> Signed
+    func sign(_ app: any AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool,
+              identity: SourceSigningChoice.PersonalIdentity? = nil) async throws -> Signed
     {
         guard !busy else { throw PersonalFailure("个人签名正在处理，请稍后重试") }
         busy = true
@@ -175,8 +176,8 @@ final class PersonalSigning: ObservableObject {
             throw PersonalFailure("此包需要独立扩展或自定义授权，无法用单个个人描述文件安全签名。请使用匹配的本地证书。")
         }
         let saved = explicit ? nil : (owner(AppOperations.installed(for: id)?.uuid) ?? records[id])
-        let email = saved?.email ?? selected
-        let teamID = saved?.team ?? team
+        let email = identity?.email ?? saved?.email ?? selected
+        let teamID = identity?.team ?? saved?.team ?? team
         guard accounts.contains(where: { $0.id == email && $0.teams.contains { $0.id == teamID } }) else {
             throw PersonalFailure("请在设置中登录 Apple 账号并选择团队")
         }

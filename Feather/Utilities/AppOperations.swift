@@ -100,9 +100,26 @@ enum AppOperations {
             return replacement.canReplace(previous, bundle: identifier)
         }
         if let existing = current?.certificate ?? Storage.shared.getCertificate(from: app), eligible(existing) { return existing }
-        let certs = Storage.shared.getAllCertificates().filter(eligible)
+        return preferredCertificate(where: eligible)
+    }
+
+    private static func preferredCertificate(where eligible: (CertificatePair) -> Bool) -> CertificatePair? {
         let selected = Storage.shared.getCertificate(for: UserDefaults.standard.integer(forKey: "feather.selectedCert"))
-        return selected.flatMap { eligible($0) ? $0 : nil } ?? certs.first { $0.isDefault } ?? certs.first
+        if let selected, eligible(selected) { return selected }
+        let certs = Storage.shared.getAllCertificates().filter(eligible)
+        return certs.first { $0.isDefault } ?? certs.first
+    }
+
+    static func sourceCertificate(uuid: String? = nil) -> CertificatePair? {
+        func eligible(_ certificate: CertificatePair) -> Bool {
+            certificate.uuid != nil && isValid(certificate) &&
+                Storage.shared.getFile(.certificate, from: certificate) != nil &&
+                Storage.shared.getFile(.provision, from: certificate) != nil
+        }
+        if let uuid {
+            return Storage.shared.getAllCertificates().first { $0.uuid == uuid && eligible($0) }
+        }
+        return preferredCertificate(where: eligible)
     }
 
     static func compatible(_ old: CertificatePair, _ new: CertificatePair, bundleIdentifier: String? = nil) -> Bool {
@@ -135,20 +152,51 @@ enum AppOperations {
         UIAlertController.showAlertWithOk(title: "无法继续", message: message)
     }
 
-    static func obtain(url: URL, id: String, provenance: SourceAppProvenance?) {
-        guard let provenance, let version = provenance.sourceAppVersion else {
-            _ = DownloadManager.shared.startDownload(from: url, id: id, sourceProvenance: provenance)
-            return
-        }
-        let bundle = SourceSubscriptionIdentity.bundleIdentifier(from: provenance.sourceAppIdentifier)
+    private static func acquisitionBaseline(bundle: String, target: String) -> (any AppInfoPresentable)? {
         let applications = AppInventory.applications(packages())
+        return (applications.first { $0.id == target && originalIdentifier(for: $0.primary) == bundle } ??
+            applications.first { $0.id == bundle })?.primary
+    }
+
+    static func sourceSigningChoices(for provenance: SourceAppProvenance?) -> [SourceSigningChoice]? {
+        guard let provenance, AutoSignManager.shared.isAutoSignEnabled,
+            OptionsManager.shared.options.signingOption == .default else { return nil }
+        let bundle = SourceSubscriptionIdentity.bundleIdentifier(from: provenance.sourceAppIdentifier)
         let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
-        guard let baseline = (applications.first(where: { $0.id == target && originalIdentifier(for: $0.primary) == bundle }) ??
-            applications.first(where: { $0.id == bundle }))?.primary,
-            let uuid = baseline.uuid else {
-            _ = DownloadManager.shared.startDownload(from: url, id: id, sourceProvenance: provenance)
-            return
+        guard acquisitionBaseline(bundle: bundle, target: target)?.uuid == nil else { return nil }
+
+        var choices: [SourceSigningChoice] = []
+        let personal = PersonalSigning.shared
+        let unsupported = ["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier]
+        if personal.configured, !unsupported.contains(bundle), !unsupported.contains(target),
+            OptionsManager.shared.options.appEntitlementsFile == nil, (try? DirectInstallation.pair()) != nil {
+            choices.append(.personal(.init(email: personal.selected, team: personal.team)))
         }
+        if let uuid = sourceCertificate()?.uuid { choices.append(.localCertificate(uuid)) }
+        return choices.isEmpty ? [.downloadOnly] : choices
+    }
+
+    static func obtain(url: URL, id: String, provenance: SourceAppProvenance?, signingChoice: SourceSigningChoice?) -> Bool {
+        let bundle = provenance.map { SourceSubscriptionIdentity.bundleIdentifier(from: $0.sourceAppIdentifier) }
+        let target = bundle.map { AppBundleIdentifierPreferences.shared.identifier(for: $0) }
+        if let bundle, let target, let baseline = acquisitionBaseline(bundle: bundle, target: target),
+            let uuid = baseline.uuid {
+            if signingChoice != nil {
+                showError("此应用的本地状态已变化，请重新选择安装操作。")
+                return false
+            }
+            if let provenance, let version = provenance.sourceAppVersion {
+                return obtainUpdate(url: url, id: id, provenance: provenance, version: version,
+                                    bundle: bundle, target: target, baseline: baseline, uuid: uuid)
+            }
+        }
+        let manager = DownloadManager.shared
+        let download = manager.startDownload(from: url, id: id, sourceProvenance: provenance, signingChoice: signingChoice)
+        return manager.getDownload(by: download.id) === download
+    }
+
+    private static func obtainUpdate(url: URL, id: String, provenance: SourceAppProvenance, version: String,
+                                     bundle: String, target: String, baseline: any AppInfoPresentable, uuid: String) -> Bool {
         let candidate = AppUpdate(id: uuid, localUUID: uuid, localVersion: baseline.version, remoteVersion: version,
             appName: provenance.sourceAppName ?? baseline.name ?? bundle, bundleIdentifier: bundle,
             downloadURL: url, sourceURL: provenance.sourceRepositoryURL, sourceProvenance: provenance,
@@ -156,7 +204,7 @@ enum AppOperations {
             releaseHistory: [UpdateRelease(version: version, date: provenance.sourceAppVersionDate, notes: nil)],
             managedIdentifier: AppInventory.groupIdentifier(for: baseline))
         UpdateManager.shared.selectCandidate(candidate, for: target)
-        update(candidate, allowReplacement: true, downloadID: id)
+        return update(candidate, allowReplacement: true, downloadID: id)
     }
 
     static func matchesSourcePackage(_ package: any AppInfoPresentable, provenance: SourceAppProvenance?) -> Bool {
