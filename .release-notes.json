@@ -1,18 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "17698b5e-aaf4-40eb-bad9-474cc865fda1",
+  "batchId": "60e74aa3-0d6b-4edc-b4cc-b0ac524acb16",
   "language": "zh-Hans",
-  "version": "1.1.29",
-  "buildNumber": "51",
+  "version": "1.1.30",
+  "buildNumber": "52",
   "tasks": [
     {
-      "id": "signos-signing-746c78d",
-      "sha": "746c78d4ab88a852a1a6aea078aedb99f4d677e9",
+      "id": "signos-lockdown-021c745",
+      "sha": "021c745392f8b19cbd2adb958d343ec6ea9a32c3",
       "changes": [
-        "新增实验性 Apple 账号个人签名，支持双重认证、团队选择和单目标应用签名安装，登录辅助服务与 iLoader 一致。",
-        "新增免 VPN 直连安装，导入本机配对文件后可测试连接，已有 P12 证书也可选择直连安装。",
-        "支持安装独立的 SignOs 个人版并关联自身续签，保留正式版的应用身份和数据空间。",
-        "支持单个或批量更新描述文件，新增后台续签与快捷指令操作。后台执行时间受 iOS 调度限制。"
+        "修复选择 Lockdown 配对文件后缺少明确反馈的问题。系统提供文件副本后，导入成功或失败都会弹窗提示。",
+        "保存前检查 Lockdown 文件格式。误选普通 plist 或 Remote 配对文件时保留已有配对。",
+        "在免 VPN 直连设置中新增配对文件生成指南，介绍电脑端导出、传回手机、导入和测试直连的步骤。"
       ]
     }
   ]
