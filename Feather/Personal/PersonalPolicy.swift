@@ -104,6 +104,21 @@ enum HotspotLink {
     enum Action: String { case on, off, restart }
     enum Reply: String, CaseIterable { case success, cancel, error }
 
+    struct Callback {
+        let reply: Reply
+        let errorMessage: String?
+
+        func checkSuccess() throws {
+            switch reply {
+            case .success: return
+            case .cancel: throw PersonalFailure("已取消热点操作")
+            case .error:
+                if let errorMessage { throw PersonalFailure("快捷指令运行失败。\(errorMessage)") }
+                throw PersonalFailure("快捷指令返回运行错误。请打开“快捷指令”，查看“SignOs 热点助手”的运行结果。")
+            }
+        }
+    }
+
     static func url(_ action: Action, token: UUID, scheme: String) -> URL? {
         var parts = URLComponents()
         parts.scheme = "shortcuts"
@@ -120,10 +135,15 @@ enum HotspotLink {
         return parts.url
     }
 
-    static func reply(_ url: URL, token: UUID, scheme: String) -> Reply? {
-        guard url.scheme == scheme, url.host == "hotspot", url.pathComponents.count == 3,
-            url.pathComponents[1] == token.uuidString
+    static func callback(_ url: URL, token: UUID, scheme: String) -> Callback? {
+        guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == "hotspot",
+            url.pathComponents.count == 3, UUID(uuidString: url.pathComponents[1]) == token,
+            let reply = Reply(rawValue: url.lastPathComponent)
         else { return nil }
-        return Reply(rawValue: url.lastPathComponent)
+        let message = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+            .first { $0.name == "errorMessage" }?.value?
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let detail = reply == .error && !(message ?? "").isEmpty ? message : nil
+        return Callback(reply: reply, errorMessage: detail.map { String($0.prefix(200)) })
     }
 }

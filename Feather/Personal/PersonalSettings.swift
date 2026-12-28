@@ -185,7 +185,7 @@ struct DirectSettings: View {
             Button("测试开启热点") {
                 run {
                     try await direct.shortcut(.on)
-                    _ = try await direct.connect(interactive: false)
+                    _ = try await direct.connect(interactive: false, afterHotspot: true)
                 }
             }
             Button("关闭热点") { run { try await direct.shortcut(.off) } }
@@ -224,7 +224,10 @@ struct DirectSettings: View {
             do {
                 try await work()
                 info = "操作完成"
-            } catch { info = error.localizedDescription }
+            } catch {
+                info = error.localizedDescription
+                AppOperations.showError(info)
+            }
         }
     }
 }

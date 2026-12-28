@@ -10,7 +10,7 @@ final class DirectInstallation: ObservableObject {
     @Published var remind = false
     @Published private(set) var installing = false
     var locked = false
-    private var reply: HotspotLink.Reply?
+    private var callback: HotspotLink.Callback?
     private var monitor = NWPathMonitor()
     private var scheme: String {
         Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
@@ -21,8 +21,8 @@ final class DirectInstallation: ObservableObject {
     }
 
     func handle(_ url: URL) -> Bool {
-        guard url.host == "hotspot", url.scheme == scheme else { return false }
-        if let waiting, reply == nil { reply = HotspotLink.reply(url, token: waiting, scheme: scheme) }
+        guard url.host?.lowercased() == "hotspot", url.scheme?.lowercased() == scheme else { return false }
+        if let waiting, callback == nil { callback = HotspotLink.callback(url, token: waiting, scheme: scheme) }
         return true
     }
 
@@ -36,15 +36,20 @@ final class DirectInstallation: ObservableObject {
         waiting = token
         defer {
             waiting = nil
-            reply = nil
+            callback = nil
         }
-        guard await UIApplication.shared.open(link) else { throw PersonalFailure("无法打开快捷指令，请先安装热点助手") }
-        let deadline = Date().addingTimeInterval(120)
-        while reply == nil || locked || UIApplication.shared.applicationState != .active, Date() < deadline {
+        guard await UIApplication.shared.open(link) else { throw PersonalFailure("无法打开快捷指令 App") }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(120))
+        while callback == nil || locked || UIApplication.shared.applicationState != .active, clock.now < deadline {
             try await Task.sleep(for: .milliseconds(200))
         }
-        guard reply == .success, !locked, UIApplication.shared.applicationState == .active else {
-            throw PersonalFailure(reply == .cancel ? "已取消热点操作" : "热点助手未完成，请检查名称和快捷指令权限")
+        guard let callback else {
+            throw PersonalFailure("未收到热点助手的运行结果。请确认快捷指令已安装且名称为“SignOs 热点助手”，然后重试。")
+        }
+        try callback.checkSuccess()
+        guard !locked, UIApplication.shared.applicationState == .active else {
+            throw PersonalFailure("已收到热点助手结果。请返回 SignOs 并解锁后重试。")
         }
         remind = action != .off && UserDefaults.standard.object(forKey: "personal.reminder") as? Bool != false
     }
@@ -113,17 +118,24 @@ final class DirectInstallation: ObservableObject {
         }
     }
 
-    func connect(interactive: Bool) async throws -> Connection {
+    func connect(interactive: Bool, afterHotspot: Bool = false) async throws -> Connection {
         let pair = try Self.pair().base64EncodedString()
         var hosts = addresses()
+        var waitingForHotspot = afterHotspot
         if hosts.isEmpty, interactive, monitor.currentPath.usesInterfaceType(.cellular),
             UserDefaults.standard.bool(forKey: "personal.hotspot")
         {
             try await shortcut(.on)
+            waitingForHotspot = true
+        }
+        if hosts.isEmpty, waitingForHotspot {
             for _ in 0..<24 {
+                try await Task.sleep(for: .milliseconds(500))
                 hosts = addresses()
                 if !hosts.isEmpty { break }
-                try await Task.sleep(for: .milliseconds(500))
+            }
+            if hosts.isEmpty {
+                throw PersonalFailure("热点助手已运行，但本机还没有直连地址。请确认已打开“允许其他人加入”，并保持无线局域网开关开启。")
             }
         }
         var failure: Error = PersonalFailure("请接入 Wi-Fi 或打开个人热点，并保持无线局域网开关开启")

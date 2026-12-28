@@ -86,10 +86,34 @@ import Foundation
                 precondition(
                     link.scheme == "shortcuts" && value("text") == action.rawValue && value("name") == HotspotLink.name)
                 for reply in HotspotLink.Reply.allCases {
-                    let callback = URL(string: value("x-" + reply.rawValue) + "?result=done")!
-                    precondition(HotspotLink.reply(callback, token: token, scheme: scheme) == reply)
-                    precondition(HotspotLink.reply(callback, token: UUID(), scheme: scheme) == nil)
-                    precondition(HotspotLink.reply(callback, token: token, scheme: "other") == nil)
+                    var parts = URLComponents(string: value("x-" + reply.rawValue))!
+                    let error = "无法设置个人热点 & 蜂窝网络不可用"
+                    parts.queryItems = [URLQueryItem(
+                        name: reply == .error ? "errorMessage" : "result",
+                        value: reply == .error ? error : "已完成")]
+                    let url = parts.url!
+                    let callback = HotspotLink.callback(url, token: token, scheme: scheme)!
+                    precondition(callback.reply == reply)
+                    precondition(callback.errorMessage == (reply == .error ? error : nil))
+                    precondition(HotspotLink.callback(url, token: UUID(), scheme: scheme) == nil)
+                    precondition(HotspotLink.callback(url, token: token, scheme: "other") == nil)
+                    switch reply {
+                    case .success:
+                        try callback.checkSuccess()
+                    case .cancel, .error:
+                        do {
+                            try callback.checkSuccess()
+                            preconditionFailure("Unsuccessful shortcut must not proceed")
+                        } catch let failure as PersonalFailure {
+                            precondition(failure.localizedDescription.contains(reply == .error ? error : "已取消"))
+                        }
+                    }
+                    parts.path = parts.path.lowercased()
+                    precondition(HotspotLink.callback(parts.url!, token: token, scheme: scheme)?.reply == reply)
+                    parts.queryItems = nil
+                    precondition(HotspotLink.callback(parts.url!, token: token, scheme: scheme)?.errorMessage == nil)
+                    parts.host = "other"
+                    precondition(HotspotLink.callback(parts.url!, token: token, scheme: scheme) == nil)
                 }
             }
         }
