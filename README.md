@@ -26,7 +26,7 @@ contributors for their work, this wouldn't exist without them.
 
 ### 个人签名和免 VPN 直连（实验性）
 
-1. 在电脑上用数据线信任 iPhone，启用 Finder 或 Apple Devices 的 Wi-Fi 同步，导出本机 Lockdown 配对文件。打开开发者模式。在「设置 → Apple 账号与个人签名」中导入文件并测试直连。已有可用的配对文件可以直接测试。只使用自己设备的配对文件，请勿分享。
+1. 在「设置 → Apple 账号与个人签名 → 免 VPN 直连」或安装设置的「免 VPN 直连」中，展开「如何生成 Lockdown 配对文件？」查看分步指南。首次用数据线连接电脑并信任，在 Mac 访达或 Windows「Apple 设备」中开启 Wi-Fi 同步。用电脑版 [iLoader](https://iloader.app/) 选中本机，点「管理配对文件 → 导出（不推荐）」，保存 `pairingFile.plist`。通过隔空投送或 USB 文件共享传回本机，导入后开启开发者模式、允许本地网络访问并测试直连。已有本机配对可直接测试。此处不支持 Remote 配对文件。配对文件含有设备凭据，请勿分享或上传。
 2. 使用现有 P12 时，可在安装设置选择「免 VPN 直连」。原服务器和 VPN 配对路径仍可选择。个人账号签名使用直连，失败会保留签名包供重试。
 3. 登录 Apple 账号，完成双重认证并选择免费或付费团队。登录辅助服务与 iLoader 对齐，固定使用 `https://ani.iloader.app`，不自动切换其他提供方。服务能看到请求来源、随机认证标识及认证配置数据。Apple 账号密码和验证码只用于当次 Apple 登录，账号授权和私钥保存在设备钥匙串。移除账号会删除相应的本机密钥，不能撤销，也不会吊销 Apple 端的证书。
 4. 在「应用 → 应用详情」选择使用 Apple 账号签名并安装，或开启新应用默认个人签名。首次使用会在 Apple 注册设备、申请开发证书和 App ID。发生标识符冲突时，请在「软件源 → 软件源设置 → 本机 Bundle ID」中选择可用 ID。新身份可能需要单独安装。遇到证书配额上限时不会自动撤销旧证书。免费团队受每设备 3 个 App、最多 10 个 App ID、描述文件有效期 7 天等限制，见 [Apple 账号说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
