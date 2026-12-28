@@ -1,16 +1,18 @@
 {
   "schemaVersion": 1,
-  "batchId": "6fed6a7a-0ca1-4df1-a058-7e637553aba0",
+  "batchId": "17698b5e-aaf4-40eb-bad9-474cc865fda1",
   "language": "zh-Hans",
-  "version": "1.1.28",
-  "buildNumber": "50",
+  "version": "1.1.29",
+  "buildNumber": "51",
   "tasks": [
     {
-      "id": "signos-github-inline-3c2b827-20261227",
-      "sha": "3c2b8270f596c5d32a2e1d700f5e16cf12b6ff48",
+      "id": "signos-signing-746c78d",
+      "sha": "746c78d4ab88a852a1a6aea078aedb99f4d677e9",
       "changes": [
-        "修复添加 GitHub 订阅时必须退出再进入才能确认的问题。解析成功后可在当前弹窗核对应用信息并确认添加到软件源。",
-        "多选 IPA 时可在同一弹窗查看每个附件的解析进度、分别确认添加，并单独重试解析失败的附件。"
+        "新增实验性 Apple 账号个人签名，支持双重认证、团队选择和单目标应用签名安装，登录辅助服务与 iLoader 一致。",
+        "新增免 VPN 直连安装，导入本机配对文件后可测试连接，已有 P12 证书也可选择直连安装。",
+        "支持安装独立的 SignOs 个人版并关联自身续签，保留正式版的应用身份和数据空间。",
+        "支持单个或批量更新描述文件，新增后台续签与快捷指令操作。后台执行时间受 iOS 调度限制。"
       ]
     }
   ]
