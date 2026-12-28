@@ -1,16 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "88c9fc07-9864-4e25-bc1c-bda09558f2e5",
+  "batchId": "d9c22a68-9cd4-403e-9bdb-12588c28b98b",
   "language": "zh-Hans",
-  "version": "1.1.33",
-  "buildNumber": "55",
+  "version": "1.1.34",
+  "buildNumber": "56",
   "tasks": [
     {
-      "id": "signos-hotspot-layout-db27a9b",
-      "sha": "db27a9b1fac3752fe149b668d7a12a28643dbfdb",
+      "id": "b59c1471-351c-45a1-8118-ae88ec427320",
+      "sha": "f3f97800a9effc9b79a459a60506eec09216ac1d",
       "changes": [
-        "修复热点助手将「打开」和「关闭」识别为「切换」的问题。现在按命令明确打开或关闭个人热点，重启时先关闭，等待一秒后再打开。",
-        "将设置中的「个人热点」分组移到「免 VPN 直连」上方，并将「获取 SignOs 热点助手」改为纯文字入口。"
+        "应用列表和详情按实际安装的 Bundle ID 读取本机状态，显示已安装版本和构建号，并区分未安装与暂时无法确认。",
+        "打开应用页、返回前台、下拉刷新或结束免 VPN 直连安装时刷新设备状态；详情中的本地签名包版本继续单独展示。"
       ]
     }
   ]
