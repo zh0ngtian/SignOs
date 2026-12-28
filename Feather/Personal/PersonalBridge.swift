@@ -8,6 +8,15 @@ struct PersonalTeam: Codable, Identifiable {
     let kind: String?
 }
 
+struct PersonalDevelopmentCertificate: Decodable, Identifiable {
+    let serial: String
+    let name: String?
+    let machineName: String?
+    let expires: TimeInterval?
+
+    var id: String { serial }
+}
+
 struct PersonalReply: Decodable {
     let error: String?
     let vault: [String: String]?
@@ -22,6 +31,7 @@ struct PersonalReply: Decodable {
     let profiles: [Data]?
     let p12: Data?
     let certificate: Data?
+    let developmentCertificates: [PersonalDevelopmentCertificate]?
     let profile: Data?
 
     var grants: [String: Any]? {

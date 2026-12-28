@@ -29,6 +29,11 @@ struct PersonalSettings: View {
                     }
                     Button("查询 App ID 配额") { Task { await model.loadQuota() } }.disabled(!model.configured)
                     if !model.quota.isEmpty { LabeledContent("App ID", value: model.quota) }
+                    if let team = model.teams.first(where: { $0.id == model.team }) {
+                        NavigationLink("管理开发证书") {
+                            PersonalCertificatesView(email: model.selected, team: team)
+                        }
+                    }
                     Toggle("新应用默认用个人签名", isOn: $automatic).disabled(!model.configured)
                     Button("移除此账号", role: .destructive) { remove = true }.disabled(model.selected.isEmpty)
                 } header: {
@@ -96,6 +101,92 @@ struct PersonalSettings: View {
             "将使用所选团队注册设备和个人版 App ID。覆盖个人版本身时应用可能退出。", isPresented: $bootstrap, titleVisibility: .visible
         ) {
             Button("继续签名并安装") { Task { await model.signSelf() } }
+        }
+    }
+}
+
+private struct PersonalCertificatesView: View {
+    let email: String
+    let team: PersonalTeam
+
+    @ObservedObject private var model = PersonalSigning.shared
+    @State private var certificates: [PersonalDevelopmentCertificate]?
+    @State private var confirmation: PersonalDevelopmentCertificate?
+    @State private var message: String?
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Apple 账号", value: email)
+                LabeledContent("开发者团队", value: [team.name, team.id].compactMap { $0 }.joined(separator: " · "))
+            }
+            Section {
+                if let certificates {
+                    if certificates.isEmpty {
+                        Text("此团队没有可吊销的 iOS 开发证书").foregroundStyle(.secondary)
+                    }
+                    ForEach(certificates) { certificate in
+                        Button {
+                            confirmation = certificate
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(certificate.name ?? "iOS 开发证书").foregroundStyle(.primary)
+                                    if let machineName = certificate.machineName { Text(machineName) }
+                                    Text("序列号 \(certificate.serial)")
+                                    if let expiry = certificate.expires {
+                                        let date = Date(timeIntervalSince1970: expiry)
+                                        Text("到期日期 \(date.formatted(date: .abbreviated, time: .omitted))")
+                                    }
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("吊销").foregroundStyle(.red)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                if model.busy { ProgressView() }
+                if let message { Text(message).font(.footnote) }
+                Button("刷新证书列表") { Task { await updateCertificates() } }
+            } header: {
+                Text("iOS 开发证书")
+            } footer: {
+                Text("吊销会使包含该证书的描述文件失效。使用该证书签名的应用可能无法打开，需要重新签名。")
+            }
+            .disabled(model.busy)
+        }
+        .navigationTitle("管理开发证书")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .task { await updateCertificates() }
+        .alert(
+            "吊销这张开发证书？",
+            isPresented: Binding(
+                get: { confirmation != nil },
+                set: { if !$0 { confirmation = nil } }),
+            presenting: confirmation
+        ) { certificate in
+            Button("取消", role: .cancel) {}
+            Button("确认吊销", role: .destructive) {
+                Task { await updateCertificates(revoking: certificate.serial) }
+            }
+        } message: { certificate in
+            Text("序列号 \(certificate.serial)。吊销后无法恢复，使用它签名的应用需要重新签名。")
+        }
+    }
+
+    private func updateCertificates(revoking serial: String? = nil) async {
+        message = nil
+        do {
+            certificates = try await model.developmentCertificates(email: email, team: team.id, revoking: serial)
+            if serial != nil { message = "开发证书已吊销，可以返回重试个人签名。" }
+        } catch {
+            certificates = nil
+            message = error.localizedDescription
         }
     }
 }

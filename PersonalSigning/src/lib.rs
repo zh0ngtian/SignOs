@@ -4,7 +4,7 @@ use isideload::{
     SideloadError,
     anisette::remote_v3::RemoteV3AnisetteProvider,
     auth::apple_account::{AppleAccount, TwoFactorCallbackResponse},
-    dev::developer_session::*,
+    dev::{certificates::CertificatesApi, developer_session::*, teams::DeveloperTeam},
     sideload::{builder::MaxCertsBehavior, cert_identity::CertificateIdentity},
     util::{callbacks::MaxCertsCallbackBox, storage::SideloadingStorage},
 };
@@ -14,7 +14,7 @@ use std::{
     collections::HashMap,
     ffi::{CStr, CString, c_char},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use x509_cert::der::Encode;
 mod device;
@@ -87,6 +87,47 @@ fn field<'a>(v: &'a Value, key: &str) -> Result<&'a str, Report> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| report!(Message("缺少必要参数")))?)
 }
+
+async fn development_certificates(
+    dev: &mut (impl CertificatesApi + Send),
+    team: &DeveloperTeam,
+    revoke_serial: Option<&str>,
+) -> Result<Value, Report> {
+    let mut certificates = dev
+        .list_ios_certs(team)
+        .await
+        .context(Message("读取开发证书失败，请检查网络或重新登录"))?;
+    if let Some(serial) = revoke_serial {
+        let index = certificates
+            .iter()
+            .position(|certificate| certificate.serial_number.as_deref() == Some(serial))
+            .ok_or_else(|| report!(Message("此证书已不在当前团队的列表中，请刷新")))?;
+        dev.revoke_development_cert(team, serial, None)
+            .await
+            .context(Message("无法确认吊销结果，请刷新证书列表核对"))?;
+        certificates.remove(index);
+    }
+    let entries: Vec<_> = certificates
+        .into_iter()
+        .filter_map(|certificate| {
+            let serial = certificate
+                .serial_number
+                .filter(|value| !value.is_empty())?;
+            let expires = certificate
+                .expiration_date
+                .and_then(|date| SystemTime::from(date).duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs());
+            Some(json!({
+                "serial": serial,
+                "name": certificate.name.filter(|value| !value.is_empty()),
+                "machineName": certificate.machine_name.filter(|value| !value.is_empty()),
+                "expires": expires,
+            }))
+        })
+        .collect();
+    Ok(json!({"developmentCertificates": entries}))
+}
+
 async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Report> {
     let email = field(q, "email")?;
     let provider = RemoteV3AnisetteProvider::new(
@@ -136,6 +177,16 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
         .iter()
         .find(|x| x.team_id == id)
         .ok_or_else(|| report!(Message("此账号不再属于所选团队")))?;
+    match op {
+        "listDevelopmentCertificates" => {
+            return development_certificates(&mut dev, team, None).await;
+        }
+        "revokeDevelopmentCertificate" => {
+            let serial = field(q, "serial")?;
+            return development_certificates(&mut dev, team, Some(serial)).await;
+        }
+        _ => {}
+    }
     let ids = dev
         .list_app_ids(team, None)
         .await
@@ -213,7 +264,12 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
     let res = rt.block_on(async {
         tokio::time::timeout(Duration::from_secs(seconds), async {
             match op {
-                "login" | "quota" | "prepare" | "renew" => account(&q, vault.clone(), prompt).await,
+                "login"
+                | "quota"
+                | "prepare"
+                | "renew"
+                | "listDevelopmentCertificates"
+                | "revokeDevelopmentCertificate" => account(&q, vault.clone(), prompt).await,
                 "validatePair" | "probe" | "installedApps" | "inspect" | "install" | "refresh" => {
                     device::perform(&q).await
                 }
@@ -256,9 +312,83 @@ pub unsafe extern "C" fn signos_personal_free(ptr: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use isideload::dev::{certificates::DevelopmentCertificate, device_type::DeveloperDeviceType};
 
     extern "C" fn abort() -> i32 {
         -1
+    }
+
+    #[derive(Default)]
+    struct TestCertificateService {
+        revocations: Vec<(String, String)>,
+    }
+
+    #[async_trait::async_trait]
+    impl CertificatesApi for TestCertificateService {
+        fn developer_session(&mut self) -> &mut DeveloperSession {
+            unreachable!("certificate tests use no developer session")
+        }
+
+        async fn list_ios_certs(
+            &mut self,
+            _: &DeveloperTeam,
+        ) -> Result<Vec<DevelopmentCertificate>, Report> {
+            ["ABC", "DEF"]
+                .into_iter()
+                .map(|serial| {
+                    Ok(serde_json::from_value(
+                        json!({"name":"iOS Development", "serialNumber":serial}),
+                    )?)
+                })
+                .collect()
+        }
+
+        async fn revoke_development_cert(
+            &mut self,
+            team: &DeveloperTeam,
+            serial: &str,
+            _: impl Into<Option<DeveloperDeviceType>> + Send,
+        ) -> Result<(), Report> {
+            self.revocations.push((team.team_id.clone(), serial.into()));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn certificate_management_revokes_only_a_matching_serial_in_the_team() {
+        let team = serde_json::from_value(json!({"teamId":"TEAM1"})).unwrap();
+        let mut dev = TestCertificateService::default();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let listed = development_certificates(&mut dev, &team, None)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    listed["developmentCertificates"].as_array().unwrap().len(),
+                    2
+                );
+                assert!(
+                    development_certificates(&mut dev, &team, Some("UNKNOWN"))
+                        .await
+                        .is_err()
+                );
+                assert!(dev.revocations.is_empty());
+
+                let remaining = development_certificates(&mut dev, &team, Some("DEF"))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    remaining["developmentCertificates"]
+                        .as_array()
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                assert_eq!(remaining["developmentCertificates"][0]["serial"], "ABC");
+                assert_eq!(dev.revocations, [("TEAM1".into(), "DEF".into())]);
+            });
     }
 
     #[test]

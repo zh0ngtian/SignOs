@@ -103,6 +103,26 @@ final class PersonalSigning: ObservableObject {
         } catch { quota = error.localizedDescription }
     }
 
+    func developmentCertificates(email: String, team teamID: String, revoking serial: String? = nil) async throws
+        -> [PersonalDevelopmentCertificate]
+    {
+        guard !busy else { throw PersonalFailure("个人签名正在处理，请稍后重试") }
+        guard configured, selected == email, team == teamID else {
+            throw PersonalFailure("所选 Apple 账号或团队已变更，请重新打开证书管理")
+        }
+        busy = true
+        defer { busy = false }
+
+        var fields = ["email": email, "team": teamID]
+        fields["serial"] = serial
+        let operation = serial == nil ? "listDevelopmentCertificates" : "revokeDevelopmentCertificate"
+        let reply = try await PersonalBridge.request(operation, fields)
+        guard let certificates = reply.developmentCertificates else {
+            throw PersonalFailure("未收到开发证书列表，请刷新核对")
+        }
+        return certificates
+    }
+
     private func save(_ record: Record) {
         records[record.id] = record
         defaults.set(try? JSONEncoder().encode(records), forKey: "personal.records")

@@ -20,6 +20,9 @@ libc="0.2"
 rootcause="0.13"
 x509-cert="0.2.5"
 
+[dev-dependencies]
+async-trait="0.1"
+
 [profile.release]
 opt-level="s"
 debug=false
