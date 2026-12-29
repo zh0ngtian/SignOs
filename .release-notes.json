@@ -1,17 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "331f090c-376d-4a8f-90c4-efbccb0f22c9",
+  "batchId": "6b4cb01b-4178-492d-a0bf-68829e2ea9e9",
   "language": "zh-Hans",
-  "version": "1.1.42",
-  "buildNumber": "64",
+  "version": "1.1.43",
+  "buildNumber": "65",
   "tasks": [
     {
-      "id": "signos-ondevice-pairing-retry-fix-f698749-20261229",
-      "sha": "f698749f97d09640a3a82654873262f1a64d8013",
+      "id": "signos-ondevice-pairing-save-fix-a662ccc-20261229",
+      "sha": "a662ccc1a3e0713bccfc07f4bb67f474ee1776b7",
       "changes": [
-        "修复本机免电脑配对页跳转按钮误入 SignOs 应用设置页的问题，改用系统设置公开入口并在通知被拒时提供单独的通知设置快捷入口",
-        "修复本机配对失败后再次尝试不再弹出 6 位配对码通知的问题，改为每次分配唯一通知标识并支持新重试连接立即抢占挂起的旧会话",
-        "增强后台静音保活对音频中断的自动恢复，并在完成配对发送最终消息后保留缓冲窗口以提升真机配对稳定性"
+        "修复 iOS 27 本机免电脑配对完成后保存配对文件时因轮询任务提前自取消导致 Swift.CancellationError 的问题",
+        "按 iOS 27 实际系统界面优化本机配对引导文案，明确「设置 → 隐私与安全 → 开发者模式 → Pair with SignOs」以及先输入锁屏密码再输入 6 位配对码的步骤顺序"
       ]
     }
   ]
