@@ -17,6 +17,7 @@ struct FeatherApp: App {
 
 	let heartbeat = HeartbeatManager.shared
     @ObservedObject private var direct = DirectInstallation.shared
+    @ObservedObject private var remote = RemotePairingInstallation.shared
     @ObservedObject private var personal = PersonalSigning.shared
     @ObservedObject private var signing = AutoSignManager.shared
     @State private var showReminder = false
@@ -50,7 +51,13 @@ struct FeatherApp: App {
 			.fullScreenCover(isPresented: $_isLocked) {
 				WSLockView(onUnlock: { _isLocked = false })
 			}
-			.task { await storage.migrateOfficialCloudSource(); AppOperations.preserveSigningIdentities() }
+			.task {
+				await storage.migrateOfficialCloudSource()
+				AppOperations.preserveSigningIdentities()
+				if !_biometricLock {
+					await remote.connectSilentlyOnWiFiIfNeeded()
+				}
+			}
 			.onAppear {
 				if let style = UIUserInterfaceStyle(rawValue: UserDefaults.standard.integer(forKey: "Feather.userInterfaceStyle")) {
 					UIApplication.topViewController()?.view.window?.overrideUserInterfaceStyle = style

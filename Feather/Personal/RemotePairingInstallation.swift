@@ -36,13 +36,19 @@ final class RemotePairingInstallation: ObservableObject {
     }
 
     private init() {
+        let initialWiFi = Self.hasActiveWiFiInterface()
+        if initialWiFi {
+            network = .wifi
+        }
         monitor.pathUpdateHandler = { [weak self] path in
-            let wifi = path.usesInterfaceType(.wifi)
+            let hasWiFi = path.usesInterfaceType(.wifi)
+                || path.availableInterfaces.contains { $0.type == .wifi }
+                || Self.hasActiveWiFiInterface()
             let cell = path.usesInterfaceType(.cellular)
             let wired = path.usesInterfaceType(.wiredEthernet)
-            let offline = !cell && !wifi && !wired && path.status == .unsatisfied
+            let offline = !cell && !hasWiFi && !wired && path.status == .unsatisfied
             let kind: NetworkKind =
-                offline ? .offline : wifi ? .wifi : (cell && path.status == .satisfied) ? .cellular : .switching
+                offline ? .offline : hasWiFi ? .wifi : (cell && path.status == .satisfied) ? .cellular : .switching
             Task { @MainActor [weak self] in
                 self?.updateNetwork(kind)
             }
@@ -50,13 +56,31 @@ final class RemotePairingInstallation: ObservableObject {
         monitor.start(queue: DispatchQueue(label: "SignOs.remotepairing.network"))
     }
 
+    nonisolated private static func hasActiveWiFiInterface() -> Bool {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0 else { return false }
+        defer { freeifaddrs(list) }
+        var cursor = list
+        while let item = cursor?.pointee {
+            cursor = item.ifa_next
+            let name = String(cString: item.ifa_name)
+            guard name == "en0",
+                let addr = item.ifa_addr, addr.pointee.sa_family == AF_INET,
+                item.ifa_flags & UInt32(IFF_UP) != 0,
+                item.ifa_flags & UInt32(IFF_RUNNING) != 0
+            else { continue }
+            return true
+        }
+        return false
+    }
+
     private func updateNetwork(_ kind: NetworkKind) {
         guard kind != network else { return }
         network = kind
         if busy { record(kind.rawValue) }
-        if kind == .wifi {
+        if kind == .wifi || kind == .offline {
             lastSilentAttempt = nil
-            if UIApplication.shared.applicationState == .active, !connected, hasImportedPair, !busy, !installing, !locked {
+            if UIApplication.shared.applicationState != .background, !connected, hasImportedPair, !busy, !installing, !locked {
                 Task { await self.connectSilentlyOnWiFiIfNeeded() }
             }
         }
@@ -144,7 +168,8 @@ final class RemotePairingInstallation: ObservableObject {
 
     @discardableResult
     func connectSilentlyOnWiFiIfNeeded() async -> Bool {
-        guard hasImportedPair, network == .wifi, !busy, !installing, !locked, !silentConnecting else {
+        let canAutoConnect = network == .wifi || network == .offline || (network == .checking && Self.hasActiveWiFiInterface())
+        guard hasImportedPair, canAutoConnect, !busy, !installing, !locked, !silentConnecting else {
             return connected
         }
         if connected {
@@ -164,17 +189,18 @@ final class RemotePairingInstallation: ObservableObject {
             serviceCount = reply.services
             status = "已连接"
             if let count = reply.services {
-                detail = "RSD · \(count) 项服务（Wi-Fi 自动连接）"
-                record("Wi-Fi 自动连接成功，RSD · \(count) 项服务")
+                detail = "RSD · \(count) 项服务（自动连接）"
+                record("启动/Wi-Fi 自动连接成功，RSD · \(count) 项服务")
             } else {
-                detail = "Wi-Fi 自动连接成功"
-                record("Wi-Fi 自动连接成功")
+                detail = "自动连接成功"
+                record("启动/Wi-Fi 自动连接成功")
             }
             return true
         } catch {
             connected = false
             serviceCount = nil
             status = "未连接"
+            record("自动连接未建立：\(error.localizedDescription)")
             return false
         }
     }
