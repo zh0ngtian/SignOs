@@ -367,7 +367,7 @@ final class RemotePairingInstallation: ObservableObject {
         let clock = ContinuousClock()
         let offlineDeadline = clock.now.advanced(by: .seconds(18))
         while network != .offline && callback == nil && clock.now < offlineDeadline {
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(30))
         }
         if let callback {
             if callback.isMissingShortcut { missingShortcutPrompt = true }
@@ -382,12 +382,18 @@ final class RemotePairingInstallation: ObservableObject {
 
         status = "正在建立配对隧道"
         detail = "已进入离线窗口，正在验证本机配对…"
-        try await Task.sleep(for: .milliseconds(500))
-        guard network == .offline else {
-            throw PersonalFailure("离线窗口过短，请确认“\(HotspotLink.name)”中的等待时间不少于 3 秒。")
+        do {
+            try await establishTunnel(pairBase64: pairBase64, markConnected: false)
+        } catch {
+            guard network == .offline else {
+                throw PersonalFailure("离线窗口过短，隧道未能及时建立，请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
+            }
+            try await Task.sleep(for: .milliseconds(150))
+            guard network == .offline else {
+                throw PersonalFailure("离线窗口过短，隧道未能及时建立，请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
+            }
+            try await establishTunnel(pairBase64: pairBase64, markConnected: false)
         }
-
-        try await establishTunnel(pairBase64: pairBase64, markConnected: false)
         detail = "隧道已建立，等待关闭飞行模式并恢复网络…"
 
         let returnDeadline = clock.now.advanced(by: .seconds(25))

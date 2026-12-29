@@ -38,5 +38,5 @@ class HotspotShortcutTests(unittest.TestCase):
             "on": [("hotspot", True)],
             "off": [("hotspot", False)],
             "restart": [("hotspot", False), ("delay", 1), ("hotspot", True)],
-            "reconnect": [("airplane", True), ("delay", 3), ("airplane", False)],
+            "reconnect": [("airplane", True), ("delay", 2), ("airplane", False)],
         })

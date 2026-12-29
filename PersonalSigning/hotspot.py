@@ -43,7 +43,7 @@ def build_workflow():
                WFSerializationType="WFTextTokenString", Value=dict(string="reconnect"),
            ))
     action("airplanemode.set", OnValue=True, WFOperation="Turn")
-    action("delay", WFDelayTime=3)
+    action("delay", WFDelayTime=2)
     action("airplanemode.set", OnValue=False, WFOperation="Turn")
     action("conditional", GroupingIdentifier=reconnect_group, WFControlFlowMode=2)
 
