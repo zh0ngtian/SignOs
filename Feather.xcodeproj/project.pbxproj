@@ -225,7 +225,7 @@
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = ();
-			inputPaths = ("$(SRCROOT)/PersonalSigning/build.sh", "$(SRCROOT)/PersonalSigning/rust-toolchain.toml", "$(SRCROOT)/PersonalSigning/Cargo.toml", "$(SRCROOT)/PersonalSigning/Cargo.lock", "$(SRCROOT)/PersonalSigning/src/device.rs", "$(SRCROOT)/PersonalSigning/src/lib.rs");
+			inputPaths = ("$(SRCROOT)/PersonalSigning/build.sh", "$(SRCROOT)/PersonalSigning/rust-toolchain.toml", "$(SRCROOT)/PersonalSigning/Cargo.toml", "$(SRCROOT)/PersonalSigning/Cargo.lock", "$(SRCROOT)/PersonalSigning/src/device.rs", "$(SRCROOT)/PersonalSigning/src/remote_pairing.rs", "$(SRCROOT)/PersonalSigning/src/lib.rs");
 			outputPaths = ("$(BUILT_PRODUCTS_DIR)/libsignos_personal.a");
 			name = "Personal Signing";
 			runOnlyForDeploymentPostprocessing = 0;

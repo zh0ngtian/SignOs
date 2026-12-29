@@ -79,11 +79,14 @@ struct FeatherApp: App {
                     }
                 }
             } message: { Text("关闭热点会中断其他设备的连接。") }
-            .onChange(of: _isLocked) { _, value in direct.locked = value }
+            .onChange(of: _isLocked) { _, value in
+                direct.locked = value
+                RemotePairingInstallation.shared.locked = value
+            }
             .onChange(of: scenePhase) { _, phase in
 				switch phase {
 				case .active:
-					if DirectInstallation.shared.waiting == nil {
+					if DirectInstallation.shared.waiting == nil && RemotePairingInstallation.shared.waiting == nil {
                         autoUpdateManager.tick()
                         Task { await PersonalSigning.shared.checkAutomatically() }
                     }
@@ -103,6 +106,7 @@ struct FeatherApp: App {
 
 	private func _handleURL(_ url: URL) {
 		if DirectInstallation.shared.handle(url) { return }
+		if RemotePairingInstallation.shared.handle(url) { return }
 		if url.scheme == "signos" || url.scheme == "feather" {
 			/// feather://import-certificate?p12=<base64>&mobileprovision=<base64>&password=<base64>
 			if url.host == "import-certificate" {

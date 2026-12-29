@@ -14,10 +14,14 @@ for arch in $ARCHS; do
         macosx/x86_64) triple=x86_64-apple-ios-macabi ;;
         *) echo "error: Unsupported platform $PLATFORM_NAME/$arch"; exit 1 ;;
     esac
-    if ! rustup target list --installed | grep -Fxq "$triple"; then
-        rustup target add "$triple"
+    if command -v rustup >/dev/null 2>&1; then
+        if ! rustup target list --installed | grep -Fxq "$triple"; then
+            rustup target add "$triple"
+        fi
+        cargo build --locked --release --target "$triple"
+    else
+        RUSTC_BOOTSTRAP=1 cargo build -Z build-std=std,panic_abort --locked --release --target "$triple"
     fi
-    cargo build --locked --release --target "$triple"
     slices+=("$PWD/target/$triple/release/libsignos_personal.a")
 done
 xcrun lipo -create "${slices[@]}" -output "$BUILT_PRODUCTS_DIR/libsignos_personal.a"

@@ -7915,7 +7915,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此安装方式仅适用于高级用户！\n\n需要VPN和来自电脑的配对文件。\n\n建议您返回服务器安装方式。"
+            "value": "此安装方式仅适用于高级用户！\n\n需要VPN和来自电脑的配对文件。\n\n建议您返回本地服务器安装方式。"
           }
         }
       }
@@ -15020,7 +15020,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "服务器"
+            "value": "本地服务器"
           }
         }
       }

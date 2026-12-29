@@ -78,7 +78,7 @@ import Foundation
         precondition(!new.permits([:]) && PersonalProfile(Data("not a profile".utf8)) == nil)
 
         for scheme in ["signos", "signospersonal"] {
-            for action: HotspotLink.Action in [.on, .off, .restart] {
+            for action: HotspotLink.Action in [.on, .off, .restart, .reconnect] {
                 let token = UUID()
                 let link = HotspotLink.url(action, token: token, scheme: scheme)!
                 let items = URLComponents(url: link, resolvingAgainstBaseURL: false)!.queryItems!

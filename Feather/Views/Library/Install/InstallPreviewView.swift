@@ -201,9 +201,11 @@ struct InstallPreviewView: View {
 						}
 						
 					} else if await _installationMethod == 1 {
-						let handler = await InstallationProxy(viewModel: viewModel)
-						try await handler.install(at: packageUrl, suspend: app.identifier == Bundle.main.bundleIdentifier!)
-						await Storage.shared.finishInstallCleanup(for: app)
+						try await RemotePairingInstallation.shared.install(packageUrl, app: app, interactive: true)
+						await MainActor.run {
+							Storage.shared.finishInstallCleanup(for: app)
+							viewModel.status = .completed(.success(()))
+						}
 					}
 				} else {
 					let package = try await handler.moveToArchive(packageUrl, shouldOpen: !_useShareSheet)
@@ -225,9 +227,8 @@ struct InstallPreviewView: View {
 				await MainActor.run {
 					UIAlertController.showAlertWithOk(
 						title: .localized("Install"),
-						message: String(describing: error),
+						message: error.localizedDescription,
 						action: {
-							if _installationMethod == 1 { HeartbeatManager.shared.start(true) }
 							dismiss()
 						}
 					)

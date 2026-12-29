@@ -391,8 +391,7 @@ final class AutoSignManager: ObservableObject {
                     try await DirectInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
                     PersonalSigning.shared.installed(app)
                 } else {
-                    let proxy = InstallationProxy(viewModel: viewModel)
-                    try await proxy.install(at: packageUrl, suspend: false)
+                    try await RemotePairingInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
                 }
                 if currentJob?.reason == .renewal { ActivityLog.shared.log(.renewed, app: app.name ?? "应用") }
 				Storage.shared.finishInstallCleanup(for: app)

@@ -18,6 +18,7 @@ use std::{
 use x509_cert::der::Encode;
 mod certificate;
 mod device;
+mod remote_pairing;
 
 #[derive(Debug)]
 struct Message(&'static str);
@@ -254,12 +255,21 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
     result["profile"] = json!(BASE64_STANDARD.encode(data));
     Ok(result)
 }
-fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, Report> {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    if let Some(rt) = RUNTIME.get() {
+        return Ok(rt);
+    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
+    Ok(RUNTIME.get_or_init(|| rt))
+}
+
+fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let rt = shared_runtime()?;
     let op = field(&q, "op")?;
     let vault = Vault(Arc::new(Mutex::new(if q["vault"].is_object() {
         serde_json::from_value(q["vault"].clone())?
@@ -267,8 +277,9 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
         HashMap::new()
     })));
     let seconds = match op {
-        "probe" | "installedApps" => 10,
-        "install" => 1200,
+        "probe" | "installedApps" | "validateRemotePair" | "rpProbe" | "rpDisconnect" => 10,
+        "rpConnect" => 25,
+        "install" | "rpInstall" => 1200,
         "login" => 240,
         _ => 90,
     };
@@ -283,6 +294,9 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
                 | "revokeDevelopmentCertificate" => account(&q, vault.clone(), prompt).await,
                 "validatePair" | "probe" | "installedApps" | "inspect" | "install" | "refresh" => {
                     device::perform(&q).await
+                }
+                "validateRemotePair" | "rpConnect" | "rpProbe" | "rpDisconnect" | "rpInstall" => {
+                    remote_pairing::perform(&q).await
                 }
                 _ => bail!(Message("不支持的操作")),
             }

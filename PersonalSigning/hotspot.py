@@ -37,6 +37,16 @@ def build_workflow():
                 action("personalhotspot.set", OnValue=state, operation="set")
         action("conditional", GroupingIdentifier=group, WFControlFlowMode=2)
 
+    reconnect_group = str(uuid.uuid4()).upper()
+    action("conditional", GroupingIdentifier=reconnect_group, WFControlFlowMode=0, WFCondition=4,
+           WFInput=command_output, WFConditionalActionString=dict(
+               WFSerializationType="WFTextTokenString", Value=dict(string="reconnect"),
+           ))
+    action("airplanemode.set", OnValue=True, WFOperation="Turn")
+    action("delay", WFDelayTime=6)
+    action("airplanemode.set", OnValue=False, WFOperation="Turn")
+    action("conditional", GroupingIdentifier=reconnect_group, WFControlFlowMode=2)
+
     return dict(WFWorkflowActions=actions, WFWorkflowHasShortcutInputVariables=True,
                 WFWorkflowIcon=dict(WFWorkflowIconStartColor=463140863, WFWorkflowIconGlyphNumber=59511),
                 WFWorkflowInputContentItemClasses=["WFStringContentItem"], WFWorkflowTypes=[],
@@ -45,9 +55,9 @@ def build_workflow():
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "SignOs 热点助手.shortcut"
-        output = Path(folder) / "SignOsHotspot.shortcut"
+        path = Path(folder) / "SignOs 连接助手.shortcut"
+        output = Path(folder) / "SignOsConnector.shortcut"
         path.write_bytes(plistlib.dumps(build_workflow(), fmt=plistlib.FMT_BINARY))
         subprocess.run(["shortcuts", "sign", "--mode", "anyone", "-i", path, "-o", output], check=True)
-        resource = Path(__file__).resolve().parents[1] / "Feather/Resources/SignOsHotspot.shortcut"
+        resource = Path(__file__).resolve().parents[1] / "Feather/Resources/SignOsConnector.shortcut"
         resource.write_bytes(output.read_bytes())

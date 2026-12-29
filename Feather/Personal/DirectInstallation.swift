@@ -23,8 +23,10 @@ final class DirectInstallation: ObservableObject {
     }
 
     func handle(_ url: URL) -> Bool {
-        guard url.host?.lowercased() == "hotspot", url.scheme?.lowercased() == scheme else { return false }
-        if let waiting, callback == nil { callback = HotspotLink.callback(url, token: waiting, scheme: scheme) }
+        guard let waiting, url.host?.lowercased() == "hotspot", url.scheme?.lowercased() == scheme,
+            let parsed = HotspotLink.callback(url, token: waiting, scheme: scheme)
+        else { return false }
+        if callback == nil { callback = parsed }
         return true
     }
 
@@ -33,7 +35,7 @@ final class DirectInstallation: ObservableObject {
         guard !locked, waiting == nil, UIApplication.shared.applicationState == .active,
             let link = HotspotLink.url(action, token: token, scheme: scheme)
         else {
-            throw PersonalFailure("请解锁并在前台操作热点助手")
+            throw PersonalFailure("请解锁并在前台操作连接助手")
         }
         waiting = token
         defer {
@@ -47,11 +49,11 @@ final class DirectInstallation: ObservableObject {
             try await Task.sleep(for: .milliseconds(200))
         }
         guard let callback else {
-            throw PersonalFailure("未收到热点助手的运行结果。请确认快捷指令已安装且名称为“SignOs 热点助手”，然后重试。")
+            throw PersonalFailure("未收到连接助手的运行结果。请确认快捷指令已安装且名称为“\(HotspotLink.name)”，然后重试。")
         }
         try callback.checkSuccess()
         guard !locked, UIApplication.shared.applicationState == .active else {
-            throw PersonalFailure("已收到热点助手结果。请返回 SignOs 并解锁后重试。")
+            throw PersonalFailure("已收到连接助手结果。请返回 SignOs 并解锁后重试。")
         }
         remind = action != .off && UserDefaults.standard.object(forKey: "personal.reminder") as? Bool != false
     }
@@ -163,7 +165,7 @@ final class DirectInstallation: ObservableObject {
                 if !hosts.isEmpty { break }
             }
             if hosts.isEmpty {
-                throw PersonalFailure("热点助手已运行，但本机还没有直连地址。请确认已打开“允许其他人加入”，并保持无线局域网开关开启。")
+                throw PersonalFailure("连接助手已运行，但本机还没有直连地址。请确认已打开“允许其他人加入”，并保持无线局域网开关开启。")
             }
         }
         var failure: Error = PersonalFailure("请接入 Wi-Fi 或打开个人热点，并保持无线局域网开关开启")

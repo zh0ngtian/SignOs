@@ -100,8 +100,8 @@ struct PersonalProfile {
 }
 
 enum HotspotLink {
-    static let name = "SignOs 热点助手"
-    enum Action: String { case on, off, restart }
+    static let name = "SignOs 连接助手"
+    enum Action: String { case on, off, restart, reconnect }
     enum Reply: String, CaseIterable { case success, cancel, error }
 
     struct Callback {
@@ -111,12 +111,21 @@ enum HotspotLink {
         func checkSuccess() throws {
             switch reply {
             case .success: return
-            case .cancel: throw PersonalFailure("已取消热点操作")
+            case .cancel: throw PersonalFailure("已取消连接助手操作")
             case .error:
                 if let errorMessage { throw PersonalFailure("快捷指令运行失败。\(errorMessage)") }
-                throw PersonalFailure("快捷指令返回运行错误。请打开“快捷指令”，查看“SignOs 热点助手”的运行结果。")
+                throw PersonalFailure("快捷指令返回运行错误。请打开“快捷指令”，查看“\(HotspotLink.name)”的运行结果。")
             }
         }
+    }
+
+    static func shareableShortcutURL() throws -> URL {
+        guard let resource = Bundle.main.url(forResource: "SignOsConnector", withExtension: "shortcut") else {
+            throw PersonalFailure("未找到连接助手资源")
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".shortcut")
+        try Data(contentsOf: resource).write(to: url, options: .atomic)
+        return url
     }
 
     static func url(_ action: Action, token: UUID, scheme: String) -> URL? {

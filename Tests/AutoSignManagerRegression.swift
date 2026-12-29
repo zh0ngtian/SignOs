@@ -151,6 +151,10 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
         if attempts == 1 { throw NSError(domain: "disconnected", code: 1) }
     }
 }
+@MainActor final class RemotePairingInstallation {
+    static let shared = RemotePairingInstallation()
+    func install(_ package: URL, app: AppInfoPresentable, interactive: Bool) async throws {}
+}
 final class InstallationProxy {
     init(viewModel: InstallerStatusViewModel) {}
     func install(at url: URL, suspend: Bool) async throws {}

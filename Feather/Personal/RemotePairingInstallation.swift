@@ -1,0 +1,273 @@
+import Network
+import UIKit
+
+@MainActor
+final class RemotePairingInstallation: ObservableObject {
+    static let shared = RemotePairingInstallation()
+
+    enum NetworkKind: String {
+        case checking = "检查网络中"
+        case offline = "离线"
+        case wifi = "Wi-Fi"
+        case cellular = "蜂窝网络"
+        case switching = "切换中"
+    }
+
+    @Published private(set) var hasImportedPair = (try? PersonalKeychain.read("remote_pairing")) != nil
+    @Published private(set) var waiting: UUID?
+    @Published private(set) var connected = false
+    @Published private(set) var busy = false
+    @Published private(set) var installing = false
+    @Published private(set) var network: NetworkKind = .checking
+    @Published private(set) var status = "未连接"
+    @Published private(set) var detail = "开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮连接。"
+    @Published private(set) var serviceCount: Int?
+    @Published private(set) var events: [String] = []
+    var locked = false
+
+    private var callback: HotspotLink.Callback?
+    private let monitor = NWPathMonitor()
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var scheme: String {
+        Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
+    }
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] path in
+            let wifi = path.usesInterfaceType(.wifi)
+            let cell = path.usesInterfaceType(.cellular)
+            let wired = path.usesInterfaceType(.wiredEthernet)
+            let offline = !cell && !wifi && !wired && path.status == .unsatisfied
+            let kind: NetworkKind =
+                offline ? .offline : wifi ? .wifi : (cell && path.status == .satisfied) ? .cellular : .switching
+            Task { @MainActor [weak self] in
+                self?.updateNetwork(kind)
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "SignOs.remotepairing.network"))
+    }
+
+    private func updateNetwork(_ kind: NetworkKind) {
+        guard kind != network else { return }
+        network = kind
+        if busy { record(kind.rawValue) }
+    }
+
+    private func record(_ message: String) {
+        let stamp = Date().formatted(date: .omitted, time: .standard)
+        events.append("\(stamp)  \(message)")
+        if events.count > 40 { events.removeFirst() }
+    }
+
+    private func endBackgroundTask() {
+        if backgroundTask != .invalid {
+            UIApplication.shared.endBackgroundTask(backgroundTask)
+            backgroundTask = .invalid
+        }
+    }
+
+    func handle(_ url: URL) -> Bool {
+        guard let waiting, url.host?.lowercased() == "hotspot", url.scheme?.lowercased() == scheme,
+            let parsed = HotspotLink.callback(url, token: waiting, scheme: scheme)
+        else { return false }
+        if callback == nil { callback = parsed }
+        return true
+    }
+
+    static func pair() throws -> Data {
+        guard let data = try PersonalKeychain.read("remote_pairing"), !data.isEmpty else {
+            throw PersonalFailure("请先在「设置 → 安装与设备连接 → 设备配对安装」中导入 Remote Pairing 配对文件")
+        }
+        return data
+    }
+
+    func importPairCopy(_ url: URL) async throws {
+        let bytes = try await Task.detached(priority: .userInitiated) {
+            try LockdownImport.readPickerCopy(url)
+        }.value
+        _ = try await PersonalBridge.request("validateRemotePair", ["pair": bytes.base64EncodedString()])
+        try PersonalKeychain.write(bytes, "remote_pairing")
+        hasImportedPair = true
+        connected = false
+        serviceCount = nil
+        status = "已导入配对文件"
+        detail = "请确认已开启回环 VPN 后点击一键重连。"
+    }
+
+    func removePair() async throws {
+        await disconnect(reason: "已移除 Remote Pairing 配对文件。")
+        try PersonalKeychain.write(nil, "remote_pairing")
+        hasImportedPair = false
+    }
+
+    func disconnect(reason: String = "已手动断开。") async {
+        _ = try? await PersonalBridge.request("rpDisconnect", [:])
+        connected = false
+        serviceCount = nil
+        status = "未连接"
+        detail = reason
+        record(reason)
+    }
+
+    @discardableResult
+    func probe() async -> Bool {
+        guard let reply = try? await PersonalBridge.request("rpProbe", [:]), reply.connected == true else {
+            connected = false
+            serviceCount = nil
+            status = "未连接"
+            return false
+        }
+        connected = true
+        serviceCount = reply.services
+        status = "已连接"
+        let time = Date().formatted(date: .omitted, time: .standard)
+        if let count = reply.services {
+            detail = "RSD · \(count) 项服务（最近应答 \(time)）"
+        } else {
+            detail = "最近应答 \(time)"
+        }
+        return true
+    }
+
+    func reconnect(interactive: Bool) async throws {
+        let pairBase64 = try Self.pair().base64EncodedString()
+        guard !busy else { throw PersonalFailure("正在建立配对连接，请稍候") }
+        busy = true
+        events.removeAll()
+        defer {
+            busy = false
+            waiting = nil
+            callback = nil
+            endBackgroundTask()
+        }
+
+        if network == .wifi || network == .offline {
+            status = "正在连接"
+            detail = "正在验证 Remote Pairing 配对并建立隧道…"
+            record("当前网络：\(network.rawValue)，直接连接本机回环 VPN")
+            try await establishTunnel(pairBase64: pairBase64)
+            return
+        }
+
+        guard interactive, !locked, UIApplication.shared.applicationState == .active else {
+            status = "未连接"
+            detail = "蜂窝网络下需在前台点击一键重连。"
+            throw PersonalFailure("当前为蜂窝网络且配对隧道未连接，请打开 SignOs 并在前台点击一键重连。")
+        }
+
+        let token = UUID()
+        guard let link = HotspotLink.url(.reconnect, token: token, scheme: scheme) else {
+            throw PersonalFailure("无法构造快捷指令链接")
+        }
+
+        status = "正在调用连接助手"
+        detail = "等待飞行模式开启以建立配对隧道…"
+        record("调用 \(HotspotLink.name)（飞行模式重连）")
+        waiting = token
+        callback = nil
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "SignOsRemotePairingReconnect") {
+            Task { @MainActor [weak self] in
+                self?.endBackgroundTask()
+            }
+        }
+
+        guard await UIApplication.shared.open(link) else {
+            throw PersonalFailure("无法打开快捷指令 App，请确认已安装“\(HotspotLink.name)”。")
+        }
+
+        let clock = ContinuousClock()
+        let offlineDeadline = clock.now.advanced(by: .seconds(18))
+        while network != .offline && callback == nil && clock.now < offlineDeadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        if let callback {
+            try callback.checkSuccess()
+            if network != .offline {
+                throw PersonalFailure("快捷指令已返回但未检测到离线窗口，请确认“\(HotspotLink.name)”已包含飞行模式动作。")
+            }
+        }
+        guard network == .offline else {
+            throw PersonalFailure("等待进入飞行模式超时。请确认已安装新版“\(HotspotLink.name)”，并检查飞行模式状态。")
+        }
+
+        status = "正在建立配对隧道"
+        detail = "已进入离线窗口，正在验证本机配对…"
+        try await Task.sleep(for: .milliseconds(800))
+        guard network == .offline else {
+            throw PersonalFailure("离线窗口过短，请确认“\(HotspotLink.name)”中的等待时间不少于 6 秒。")
+        }
+
+        try await establishTunnel(pairBase64: pairBase64)
+        detail = "隧道已建立，等待关闭飞行模式并恢复网络…"
+
+        let returnDeadline = clock.now.advanced(by: .seconds(25))
+        while (callback == nil || locked || UIApplication.shared.applicationState != .active) && clock.now < returnDeadline {
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        guard let callback else {
+            throw PersonalFailure("未收到连接助手返回结果，请确认飞行模式已关闭后重试。")
+        }
+        try callback.checkSuccess()
+        record("连接助手已返回")
+
+        let networkDeadline = clock.now.advanced(by: .seconds(12))
+        while (network == .offline || network == .switching) && clock.now < networkDeadline {
+            try await Task.sleep(for: .milliseconds(250))
+        }
+
+        guard await probe() else {
+            throw PersonalFailure("网络恢复后配对隧道无应答，请确认回环 VPN 保持开启后重试。")
+        }
+        record("\(network.rawValue)已恢复，原隧道应答正常")
+    }
+
+    private func establishTunnel(pairBase64: String) async throws {
+        do {
+            let reply = try await PersonalBridge.request("rpConnect", ["pair": pairBase64])
+            guard reply.connected == true else {
+                throw PersonalFailure("配对隧道未能建立，请检查回环 VPN 与配对文件。")
+            }
+            connected = true
+            serviceCount = reply.services
+            status = "已连接"
+            if let count = reply.services {
+                detail = "RSD · \(count) 项服务"
+                record("配对验证通过，RSD · \(count) 项服务")
+            } else {
+                detail = "隧道已建立"
+                record("配对验证通过")
+            }
+        } catch {
+            connected = false
+            serviceCount = nil
+            status = "未连接"
+            detail = error.localizedDescription
+            record(error.localizedDescription)
+            throw error
+        }
+    }
+
+    func install(_ package: URL, app: any AppInfoPresentable, interactive: Bool) async throws {
+        guard !installing else { throw PersonalFailure("正在通过配对隧道安装，请稍后重试") }
+        installing = true
+        defer { installing = false }
+
+        if !(await probe()) {
+            try await reconnect(interactive: interactive)
+        }
+        guard AppOperations.isAllowed(app), !SourceAccessManager.shared.wasSuppressed(app.uuid) else {
+            throw PersonalFailure("来源不可用")
+        }
+        do {
+            let reply = try await PersonalBridge.request(
+                "rpInstall",
+                ["archive": package.path, "job": UUID().uuidString]
+            )
+            connected = reply.connected ?? true
+            if let count = reply.services { serviceCount = count }
+        } catch {
+            _ = await probe()
+            throw error
+        }
+    }
+}

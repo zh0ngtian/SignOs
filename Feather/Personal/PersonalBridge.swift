@@ -25,6 +25,8 @@ struct PersonalReply: Decodable {
     let max: Int?
     let remaining: Int?
     let udid: String?
+    let connected: Bool?
+    let services: Int?
     let installed: Bool?
     let installedApps: [String: DeviceInstalledApplication]?
     let entitlements: Data?

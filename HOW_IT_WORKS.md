@@ -49,16 +49,13 @@ signed archive remains available even after cleanup.
 The manual signing option **Delete After Installation** likewise defers deletion
 of its imported package until the same installation-end signal.
 
-#### Install (VPN pairing)
-- Establish a heartbeat with a TCP provider (the app will need this for later).
-  - For it to be successful, we need a pairing file from [PlumeImpactor](https://github.com/khcrysalis/Impactor?tab=readme-ov-file#pairing-file) and a [VPN](https://apps.apple.com/us/app/localdevvpn/id6755608044).
-- Once we have these and the connection was successfully established, we can move on to the installation part.
-  - Before installing, we need to check for the connection to the socket that has been created, routed to `10.7.0.1`, if this succeeds we're ready.
-- When preparing for installation, we need to establish another connection but for `AFC` using the TCP provider.
-- Once the connection was established we need to created a staging directory to `/PublicStaging/` and upload our IPA there.
-- Then, using our connection to `AFC` we can command it to install that IPA directly. Similar to `ideviceinstaller`, but fully on your phone.
+#### Install (Remote Pairing over loopback VPN)
+- Connect to `10.7.0.1:49152` over a local loopback VPN (such as Quantumult X or [LocalDevVPN](https://apps.apple.com/us/app/localdevvpn/id6755608044)) using a stored Remote Pairing record (`public_key`, `private_key`, `identifier`, optional `alt_irk`) kept in Keychain separately from the direct Lockdown pairing file.
+- Verify the pairing record (`attempt_pair_verify` + `validate_pairing`), request a TCP listener port, establish a TLS-PSK tunnel with a software TCP adapter, and run an RSD handshake (`RsdHandshake`) plus a live `LockdownClient` probe.
+- The verified tunnel is kept alive across operations so subsequent installs reuse the same tunnel (refreshing RSD services on demand) and upload the staged IPA to `/PublicStaging/` via `AfcClient` before invoking `InstallationProxyClient`.
+- On Wi-Fi (or when already offline), SignOs connects directly. On cellular-only networks where `remotepairingdeviced` rejects cellular loopback handshakes, SignOs invokes the merged **SignOs 连接助手** shortcut (`reconnect`: Airplane Mode on → 6s wait → Airplane Mode off), builds the tunnel inside the offline window, and re-verifies the tunnel once cellular service returns.
 
-This method uses a VPN and a Lockdown pairing file. The separate direct method below also requires initial pairing.
+This method uses a loopback VPN and a Remote Pairing file. The separate direct method below uses a traditional Lockdown pairing file over local Wi-Fi or Personal Hotspot without a VPN.
 
 #### Direct installation and personal signing
 

@@ -1,4 +1,4 @@
-"""Verify that the packaged hotspot helper requests explicit states from Shortcuts."""
+"""Verify that the packaged connection helper requests explicit hotspot and airplane-mode states."""
 
 import plistlib
 import unittest
@@ -7,7 +7,7 @@ from PersonalSigning.hotspot import build_workflow
 
 
 class HotspotShortcutTests(unittest.TestCase):
-    def test_each_command_requests_the_correct_hotspot_state(self):
+    def test_each_command_requests_the_correct_hotspot_and_airplane_states(self):
         workflow = plistlib.loads(plistlib.dumps(build_workflow(), fmt=plistlib.FMT_BINARY))
         branches = {}
         command = None
@@ -24,13 +24,19 @@ class HotspotShortcutTests(unittest.TestCase):
                 self.assertIn(command, branches)
                 self.assertEqual(parameters["operation"], "set")
                 self.assertIs(type(parameters["OnValue"]), bool)
-                branches[command].append(("set", parameters["OnValue"]))
+                branches[command].append(("hotspot", parameters["OnValue"]))
+            elif kind == "is.workflow.actions.airplanemode.set":
+                self.assertIn(command, branches)
+                self.assertEqual(parameters["WFOperation"], "Turn")
+                self.assertIs(type(parameters["OnValue"]), bool)
+                branches[command].append(("airplane", parameters["OnValue"]))
             elif kind == "is.workflow.actions.delay":
                 self.assertIn(command, branches)
                 branches[command].append(("delay", parameters["WFDelayTime"]))
 
         self.assertEqual(branches, {
-            "on": [("set", True)],
-            "off": [("set", False)],
-            "restart": [("set", False), ("delay", 1), ("set", True)],
+            "on": [("hotspot", True)],
+            "off": [("hotspot", False)],
+            "restart": [("hotspot", False), ("delay", 1), ("hotspot", True)],
+            "reconnect": [("airplane", True), ("delay", 6), ("airplane", False)],
         })
