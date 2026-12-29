@@ -81,8 +81,27 @@ struct StorageView: View {
                         .accessibilityIdentifier("storage-cleanup-result")
                 }
             }
+
+            Section("在“文件”中打开") {
+                if let documentsURL = URL.documentsDirectory.toSharedDocumentsURL() {
+                    Button {
+                        UIApplication.open(documentsURL)
+                    } label: {
+                        Label(.localized("Open Documents"), systemImage: "folder.fill")
+                    }
+                    .foregroundStyle(.primary)
+                }
+                if let archivesURL = FileManager.default.archives.toSharedDocumentsURL() {
+                    Button {
+                        UIApplication.open(archivesURL)
+                    } label: {
+                        Label(.localized("Open Archives"), systemImage: "archivebox.fill")
+                    }
+                    .foregroundStyle(.primary)
+                }
+            }
         }
-        .navigationTitle(.localized("Storage"))
+        .navigationTitle("存储与文件")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await _refreshSizes() }
         .task { await _refreshSizes() }

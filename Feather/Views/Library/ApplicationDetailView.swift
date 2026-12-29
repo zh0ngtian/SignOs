@@ -17,11 +17,13 @@ struct ApplicationDetailView: View {
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var checker = AutoUpdateManager.shared
     @ObservedObject private var retention = InstallPackageRetention.shared
+    @ObservedObject private var personal = PersonalSigning.shared
     @State private var signing: AnyApp?
     @State private var installing: AnyApp?
     @State private var inspectingPackage: AnyApp?
     @State private var replacement: CertificateReplacementRequest?
     @State private var ruleRevision = 0
+    @State private var bundleIdentifierRevision = 0
     @State private var deleting: AppPackageDeletion.Request?
     @FetchRequest(entity: Signed.entity(), sortDescriptors: [NSSortDescriptor(keyPath: \Signed.date, ascending: false)], animation: .snappy)
     private var signed: FetchedResults<Signed>
@@ -66,6 +68,10 @@ struct ApplicationDetailView: View {
         let isCheckingUpdates = checker.isAutoChecking || updates.isChecking
         Form {
             if let application {
+                let originalIdentifier = AppOperations.originalIdentifier(for: application.primary) ?? identifier
+                let configuredBundleID = AppBundleIdentifierPreferences.shared.identifier(for: originalIdentifier)
+                let showPersonalSection = personal.configured || personal.records[identifier] != nil
+
                 Section {
                     HStack(spacing: 14) {
                         FRAppIconView(app: application.primary, size: 64)
@@ -76,7 +82,6 @@ struct ApplicationDetailView: View {
                             Text(AppOperations.sourceName(application.primary)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    Text(identifier).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
                     if let activeDownload {
                         DownloadProgressContent(download: activeDownload, showFileName: true)
                     } else if let activeTaskLabel {
@@ -99,20 +104,45 @@ struct ApplicationDetailView: View {
                     if status.isInstalled || (status == .unknown && application.latestSigned != nil) {
                         Button("打开应用") { UIApplication.openApp(with: identifier) }
                     }
-                    if let app = application.latestSigned {
-                        if let cert = Storage.shared.getCertificate(from: app) {
-                            LabeledContent("本地签名包证书", value: cert.nickname ?? "签名证书")
-                            if let date = cert.expiration { LabeledContent("证书有效期", value: date.formatted(date: .abbreviated, time: .omitted)) }
-                            if !AppOperations.isValid(cert) { Label("需重新签名", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
-                        }
-                        Button("更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: [app]) }.disabled(!AppOperations.isAllowed(app) || isBusy)
-                    }
                     if !AppOperations.isAllowed(application.primary) {
                         Label(AppOperations.sourceStatus(application.primary) ?? "来源不可用", systemImage: "pause.circle").font(.footnote).foregroundStyle(.secondary)
                     }
                     if let error = signer.installErrors[identifier] { Text(error).font(.footnote).foregroundStyle(.orange) }
                 }
-                PersonalActions(app: application.primary, id: identifier)
+
+                Section("签名身份") {
+                    NavigationLink {
+                        ApplicationBundleIdentifierView(originalIdentifier: originalIdentifier)
+                    } label: {
+                        LabeledContent("Bundle ID") {
+                            Text(configuredBundleID)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .id(bundleIdentifierRevision)
+                    .accessibilityIdentifier("application-detail-bundle-identifier")
+
+                    if let app = application.latestSigned {
+                        if let cert = Storage.shared.getCertificate(from: app) {
+                            LabeledContent("签名证书", value: cert.nickname ?? "签名证书")
+                            if let date = cert.expiration { LabeledContent("证书有效期", value: date.formatted(date: .abbreviated, time: .omitted)) }
+                            if !AppOperations.isValid(cert) { Label("需重新签名", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
+                        }
+                        Button("更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: [app]) }.disabled(!AppOperations.isAllowed(app) || isBusy)
+                    }
+                    Button("自定义签名选项") { signing = AnyApp(base: application.primary) }
+                        .disabled(!AppOperations.isAllowed(application.primary) || isBusy)
+                    if !showPersonalSection {
+                        NavigationLink("使用 Apple 账号个人签名") { PersonalSettings() }
+                    }
+                }
+
+                if showPersonalSection {
+                    PersonalActions(app: application.primary, id: identifier)
+                }
                 Section {
                     Toggle("自动更新", isOn: Binding(get: { AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier) }, set: {
                         AutoUpdateManager.shared.setAutoUpdate($0, for: identifier); ruleRevision += 1
@@ -194,6 +224,7 @@ struct ApplicationDetailView: View {
         .sheet(item: $installing) { InstallPreviewView(app: $0.base, isSharing: $0.archive).presentationDetents([.height(200)]).presentationDragIndicator(.visible) }
         .sheet(item: $replacement) { CertificateReplacementView(apps: $0.apps) }
         .packageDeletionConfirmation($deleting)
+        .onAppear { bundleIdentifierRevision += 1 }
     }
 
     private func packageRow(_ app: any AppInfoPresentable, primary: Bool) -> some View {

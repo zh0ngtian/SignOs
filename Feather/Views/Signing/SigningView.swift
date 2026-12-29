@@ -159,6 +159,7 @@ extension SigningView {
 
 	@ViewBuilder
 	private func _identitySection(for app: AppInfoPresentable) -> some View {
+		let originalIdentifier = AppOperations.originalIdentifier(for: app) ?? app.identifier
 		Section {
 			_infoCell(.localized("Name"), desc: _temporaryOptions.appName ?? app.name) {
 				SigningPropertiesView(
@@ -167,9 +168,22 @@ extension SigningView {
 					bindingValue: $_temporaryOptions.appName
 				)
 			}
-            LabeledContent(.localized("Identifier")) {
-                Text(_temporaryOptions.appIdentifier ?? app.identifier ?? "")
-                    .foregroundStyle(.secondary).textSelection(.enabled)
+            if let originalIdentifier, !originalIdentifier.isEmpty {
+                NavigationLink {
+                    ApplicationBundleIdentifierView(originalIdentifier: originalIdentifier)
+                } label: {
+                    LabeledContent(.localized("Identifier")) {
+                        Text(_temporaryOptions.appIdentifier ?? originalIdentifier)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            } else {
+                LabeledContent(.localized("Identifier")) {
+                    Text(_temporaryOptions.appIdentifier ?? app.identifier ?? "")
+                        .foregroundStyle(.secondary).textSelection(.enabled)
+                }
             }
 			_infoCell(.localized("Version"), desc: _temporaryOptions.appVersion ?? app.version) {
 				SigningPropertiesView(
@@ -181,7 +195,16 @@ extension SigningView {
 		} header: {
 			Text(.localized("Identity"))
 		} footer: {
-            Text("Bundle ID 使用本机配置，请在软件源设置中修改。")
+            Text("Bundle ID 修改仅保存在本机，并对同一应用的所有来源和版本生效。")
+		}
+		.onAppear {
+			if let originalIdentifier,
+			   let configured = AppBundleIdentifierPreferences.shared.configuredIdentifier(for: originalIdentifier) {
+				_temporaryOptions.appIdentifier = configured
+			} else if let originalIdentifier, _temporaryOptions.appIdentifier != originalIdentifier {
+				let refreshed = Self._initialOptions(for: app, certificate: _selectedCert(), purpose: purpose)
+				_temporaryOptions.appIdentifier = refreshed.appIdentifier
+			}
 		}
 	}
 	

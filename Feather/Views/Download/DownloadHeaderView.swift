@@ -11,35 +11,66 @@ import NimbleExtensions
 
 struct DownloadHeaderView: View {
 	@ObservedObject var downloadManager: DownloadManager
+	@ObservedObject private var signer = AutoSignManager.shared
 	@State private var isExpanded = false
 
+	private var allDownloads: [Download] { downloadManager.downloads }
+	private var activeSigningCount: Int { (signer.currentJob == nil ? 0 : 1) + signer.queue.count }
+	private var totalTaskCount: Int { allDownloads.count + activeSigningCount }
+
 	var body: some View {
-		let downloads = downloadManager.manualDownloads
 		ZStack {
-			if !downloads.isEmpty {
+			if totalTaskCount > 0 {
 				VStack(spacing: 10) {
-					if isExpanded && downloads.count > 1 {
+					if isExpanded && totalTaskCount > 1 {
 						ScrollView {
 							VStack(spacing: 12) {
-								ForEach(downloads) { download in
-									DownloadItemView(download: download)
-									if download.id != downloads.last?.id {
+								if let currentJob = signer.currentJob {
+									SigningTaskRow(
+										title: currentJob.appName ?? currentJob.appIdentifier ?? "应用",
+										status: signer.currentPhase.isEmpty ? (currentJob.installOnly ? "正在准备安装…" : "正在签名…") : signer.currentPhase,
+										isActive: true
+									)
+								}
+								ForEach(signer.queue) { job in
+									Divider()
+									SigningTaskRow(
+										title: job.appName ?? job.appIdentifier ?? "应用",
+										status: job.installOnly ? "等待安装" : "等待签名",
+										isActive: false
+									)
+								}
+								ForEach(allDownloads) { download in
+									if activeSigningCount > 0 || download.id != allDownloads.first?.id {
 										Divider()
 									}
+									DownloadItemView(download: download)
 								}
 							}
 						}
 						.frame(maxHeight: 240)
-					} else if let firstDownload = downloads.first {
+					} else if let currentJob = signer.currentJob {
+						SigningTaskRow(
+							title: currentJob.appName ?? currentJob.appIdentifier ?? "应用",
+							status: signer.currentPhase.isEmpty ? (currentJob.installOnly ? "正在准备安装…" : "正在签名…") : signer.currentPhase,
+							isActive: true
+						)
+					} else if let firstDownload = allDownloads.first {
 						DownloadItemView(download: firstDownload)
+					} else if let nextJob = signer.queue.first {
+						SigningTaskRow(
+							title: nextJob.appName ?? nextJob.appIdentifier ?? "应用",
+							status: nextJob.installOnly ? "等待安装" : "等待签名",
+							isActive: false
+						)
 					}
 
-					if downloads.count > 1 {
+					if totalTaskCount > 1 {
 						Button {
 							withAnimation(.spring()) { isExpanded.toggle() }
 						} label: {
 							HStack(spacing: 4) {
-								Text(isExpanded ? "收起下载队列" : "查看全部 \(downloads.count) 个下载任务")
+								Text(isExpanded ? "收起活动队列" : "查看全部 \(totalTaskCount) 项进行中任务")
 								Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
 							}
 							.font(.caption.weight(.semibold))
@@ -63,10 +94,39 @@ struct DownloadHeaderView: View {
 				.transition(.move(edge: .top).combined(with: .opacity))
 			}
 		}
-		.animation(.spring(), value: downloads.count)
-		.onChange(of: downloads.count) { _, count in
+		.animation(.spring(), value: totalTaskCount)
+		.onChange(of: totalTaskCount) { _, count in
 			if count <= 1 { isExpanded = false }
 		}
+	}
+}
+
+private struct SigningTaskRow: View {
+	let title: String
+	let status: String
+	let isActive: Bool
+
+	var body: some View {
+		HStack(spacing: 10) {
+			if isActive {
+				ProgressView()
+			} else {
+				Image(systemName: "clock")
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+			}
+			VStack(alignment: .leading, spacing: 2) {
+				Text(title)
+					.font(.subheadline.weight(.semibold))
+					.lineLimit(1)
+				Text(status)
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.lineLimit(1)
+			}
+			Spacer(minLength: 0)
+		}
+		.padding(.vertical, 2)
 	}
 }
 

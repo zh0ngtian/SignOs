@@ -16,7 +16,7 @@ struct ConfigurationView: View {
 	
 	// MARK: Body
 	var body: some View {
-		NBList(.localized("Signing Options")) {
+		NBList("签名与高级选项") {
 			Section {
 				NavigationLink(destination: ConfigurationDictView(
 					title: .localized("Display Names"),
@@ -25,10 +25,19 @@ struct ConfigurationView: View {
 				) {
 					Label(.localized("Display Names"), systemImage: "character.cursor.ibeam")
 				}
-			}footer: {
-				Text("在这里设置签名时的名称替换规则。Bundle ID 请在软件源设置中配置。")
+			} footer: {
+				Text("在这里设置签名时的名称替换规则。Bundle ID 请在「应用详情」或「签名」页面中单独配置。")
 			}
 			SigningOptionsView(options: $_optionsManager.options)
+
+			Section("扩展与归档") {
+				NavigationLink(destination: TweakVaultView()) {
+					Label(.localized("Tweak Vault"), systemImage: "puzzlepiece.extension.fill")
+				}
+				NavigationLink(destination: ArchiveView()) {
+					Label(.localized("Archive & Compression"), systemImage: "archivebox.fill")
+				}
+			}
 		}
 		.toolbar {
 			NBToolbarMenu(

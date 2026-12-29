@@ -15,28 +15,27 @@ struct LibraryInfoView: View {
 	
 	// MARK: Body
 	var body: some View {
-		NBNavigationView(app.name ?? "", displayMode: .inline) {
-			List {
-				Section {} header: {
-					FRAppIconView(app: app)
-						.frame(maxWidth: .infinity, alignment: .center)
-				}
-				
-				_infoSection(for: app)
-				_certSection(for: app)
-				_bundleSection(for: app)
-				_executableSection(for: app)
-				
-				Section {
+		List {
+			Section {} header: {
+				FRAppIconView(app: app)
+					.frame(maxWidth: .infinity, alignment: .center)
+			}
+
+			_infoSection(for: app)
+			_certSection(for: app)
+			_bundleSection(for: app)
+			_executableSection(for: app)
+
+			Section {
+				if let directory = Storage.shared.getUuidDirectory(for: app)?.toSharedDocumentsURL() {
 					Button(.localized("Open in Files"), systemImage: "folder") {
-						UIApplication.open(Storage.shared.getUuidDirectory(for: app)!.toSharedDocumentsURL()!)
+						UIApplication.open(directory)
 					}
 				}
 			}
-			.toolbar {
-				NBToolbarButton(role: .close)
-			}
 		}
+		.navigationTitle(app.name ?? "本地包信息")
+		.navigationBarTitleDisplayMode(.inline)
 	}
 }
 

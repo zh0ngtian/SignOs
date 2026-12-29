@@ -4,13 +4,13 @@ import UniformTypeIdentifiers
 
 struct PersonalSettings: View {
     @ObservedObject private var model = PersonalSigning.shared
+    @ObservedObject private var direct = DirectInstallation.shared
     @AppStorage("personal.default") private var automatic = false
-    @AppStorage("SignOs.autoRenewEnabled") private var renew = true
-    @AppStorage("SignOs.renewThresholdDays") private var days = 3
     @State private var email = ""
     @State private var password = ""
     @State private var remove = false
     @State private var bootstrap = false
+    @State private var showAddAccount = false
 
     var body: some View {
         Form {
@@ -37,30 +37,40 @@ struct PersonalSettings: View {
                 }
                 .disabled(model.busy)
             }
+
             Section {
-                TextField("Apple 账号", text: $email).keyboardType(.emailAddress)
-                    .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
-                SecureField("密码", text: $password).textContentType(.password)
-                Button("登录并获取开发者团队") {
-                    let secret = password
-                    password = ""
-                    Task { await model.login(email, password: secret) }
-                }.disabled(email.isEmpty || password.isEmpty || model.busy)
+                NavigationLink {
+                    DirectConnectionSettingsView()
+                } label: {
+                    LabeledContent("免 VPN 直连与热点") {
+                        Text(direct.hasImportedPair ? "已导入配对文件" : "未导入配对文件")
+                            .font(.caption)
+                            .foregroundStyle(direct.hasImportedPair ? Color.green : Color.secondary)
+                    }
+                }
             } header: {
-                Text("添加账号或重新登录")
+                Text("设备连接")
             } footer: {
-                Text("使用 iLoader 的 ani.iloader.app 生成登录辅助数据。该服务会收到认证标识和配置数据，不接收账号密码、验证码或签名私钥。设备钥匙串保存开发者授权与签名密钥。")
+                Text("个人签名依赖免 VPN 直连配对文件；此连接配置与「设置 → 安装与设备连接」共用。")
             }
+
             if model.busy || !model.message.isEmpty {
                 Section {
                     if model.busy { ProgressView() }
                     Text(model.message).font(.footnote)
                 }
             }
-            DirectSettings()
-            Section("续签") {
-                Toggle("自动续签", isOn: $renew)
-                Stepper("提前 \(days) 天检查", value: $days, in: 1...6)
+
+            Section {
+                Toggle("个人签名自动续签", isOn: Binding(
+                    get: { model.isAutoRenewEnabled },
+                    set: { model.isAutoRenewEnabled = $0 }
+                ))
+                Stepper("提前 \(model.renewThresholdDays) 天检查", value: Binding(
+                    get: { model.renewThresholdDays },
+                    set: { model.renewThresholdDays = $0 }
+                ), in: 1...6)
+                .disabled(!model.isAutoRenewEnabled)
                 if !model.records.isEmpty {
                     Button("全部续签") { Task { await model.renew(Array(model.records.values), interactive: true) } }
                     ForEach(model.records.values.sorted { $0.expires < $1.expires }) { item in
@@ -70,9 +80,31 @@ struct PersonalSettings: View {
                             }
                     }
                 }
-                Text("每个应用的开关控制自动续签，可左滑停止管理。系统决定后台运行时间。启用应用锁或需要开启热点时，请在前台续签。").font(.footnote).foregroundStyle(
-                    .secondary)
-            }.disabled(model.busy)
+            } header: {
+                Text("7 天续签")
+            } footer: {
+                Text("仅控制 Apple 账号个人签名（7 天有效期）的自动续签，独立于证书自动续签。每个应用的开关控制自动续签，可左滑停止管理；启用应用锁或需要开启热点时请在前台续签。")
+            }
+            .disabled(model.busy)
+
+            if model.accounts.isEmpty {
+                Section {
+                    accountLoginFields
+                } header: {
+                    Text("登录 Apple 账号")
+                } footer: {
+                    Text("使用 iLoader 的 ani.iloader.app 生成登录辅助数据。该服务会收到认证标识和配置数据，不接收账号密码、验证码或签名私钥。设备钥匙串保存开发者授权与签名密钥。")
+                }
+            } else {
+                Section {
+                    DisclosureGroup("添加其他账号或重新登录", isExpanded: $showAddAccount) {
+                        accountLoginFields
+                    }
+                } footer: {
+                    Text("使用 iLoader 的 ani.iloader.app 生成登录辅助数据，不上传账号密码、验证码或签名私钥。")
+                }
+            }
+
             Section {
                 if model.isPersonalCopy {
                     Button("关联本机 SignOs 并开启自身续签") {
@@ -126,6 +158,18 @@ struct PersonalSettings: View {
         .buttonStyle(.plain)
         .accessibilityLabel("开发者团队")
         .accessibilityValue(selectionLabel)
+    }
+
+    @ViewBuilder
+    private var accountLoginFields: some View {
+        TextField("Apple 账号", text: $email).keyboardType(.emailAddress)
+            .textContentType(.username).textInputAutocapitalization(.never).autocorrectionDisabled()
+        SecureField("密码", text: $password).textContentType(.password)
+        Button("登录并获取开发者团队") {
+            let secret = password
+            password = ""
+            Task { await model.login(email, password: secret) }
+        }.disabled(email.isEmpty || password.isEmpty || model.busy)
     }
 
     private func teamTitle(_ team: PersonalTeam) -> String {
@@ -237,6 +281,16 @@ private struct LockdownPairingGuide: View {
             Text(detail).font(.subheadline).foregroundStyle(.secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct DirectConnectionSettingsView: View {
+    var body: some View {
+        Form {
+            DirectSettings()
+        }
+        .navigationTitle("免 VPN 直连与热点")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

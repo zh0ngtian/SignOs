@@ -16,13 +16,19 @@ struct BackupRestoreView: View {
 
 	/// Every preference key SignOs owns, in both directions.
 	private static let _managedKeys: [String] = [
+		"SignOs.defaultTab",
 		"SignOs.autoUpdateEnabled",
 		"SignOs.autoUpdateInterval",
 		"SignOs.autoUpdateWifiOnly",
 		"SignOs.autoUpdateNightOnly",
 		"SignOs.autoSignEnabled",
 		"SignOs.autoRenewEnabled",
+		"SignOs.renewThresholdDays",
+		"SignOs.selfHealRevoked",
+		"SignOs.personalAutoRenewEnabled",
+		"SignOs.personalRenewThresholdDays",
 		"SignOs.autoDeleteOldVersions",
+		"SignOs.installChargingOnly",
 		"SignOs.notificationsEnabled",
 		"SignOs.badgeUpdates",
 		"SignOs.biometricLock",

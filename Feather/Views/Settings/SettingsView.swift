@@ -39,12 +39,10 @@ struct SettingsView: View {
 		NBNavigationView(.localized("Settings")) {
 			Form {
 				_profile()
-				_general()
-				_data()
-				_signing()
-				_appearance()
-				_privacy()
-				_misc()
+				_identity()
+				_installationAndAutomation()
+				_appearanceAndSecurity()
+				_dataAndDiagnostics()
 				_danger()
 				_footer()
 			}
@@ -92,7 +90,65 @@ extension SettingsView {
 	}
 
 	@ViewBuilder
-	private func _general() -> some View {
+	private func _identity() -> some View {
+		Section {
+			NavigationLink(destination: CertificatesView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "checkmark.seal.fill", color: .green)
+					Text("证书与健康")
+				}
+			}
+			.accessibilityIdentifier("settings-certificates")
+
+			NavigationLink(destination: PersonalSettings()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "person.badge.key.fill", color: .indigo)
+					Text("Apple 账号与个人签名")
+				}
+			}
+			.accessibilityIdentifier("settings-personal-signing")
+		} header: {
+			Text("签名身份")
+		} footer: {
+			Text("管理导入的签名证书、到期健康与批量续签，或配置 Apple 账号个人签名。")
+		}
+	}
+
+	@ViewBuilder
+	private func _installationAndAutomation() -> some View {
+		Section {
+			NavigationLink(destination: InstallationView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "arrow.down.circle.fill", color: .blue)
+					Text("安装与设备连接")
+				}
+			}
+			.accessibilityIdentifier("settings-installation")
+
+			NavigationLink(destination: AutomationSettingsView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "arrow.triangle.2.circlepath.circle.fill", color: .cyan)
+					Text("自动更新与签名")
+				}
+			}
+			.accessibilityIdentifier("settings-automation")
+
+			NavigationLink(destination: ConfigurationView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "slider.horizontal.3", color: .purple)
+					Text("签名与高级选项")
+				}
+			}
+			.accessibilityIdentifier("settings-signing-options")
+		} header: {
+			Text("安装与自动化")
+		} footer: {
+			Text("统一管理安装方式、免 VPN 直连配对文件、后台自动更新与默认签名参数。")
+		}
+	}
+
+	@ViewBuilder
+	private func _appearanceAndSecurity() -> some View {
 		Section {
 			Picker(selection: $_defaultTabRaw) {
 				Text(.localized("Sources")).tag(TabEnum.sources.rawValue)
@@ -105,129 +161,13 @@ extension SettingsView {
 				}
 			}
 
-			NavigationLink(destination: AutomationSettingsView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "arrow.triangle.2.circlepath.circle.fill", color: .cyan)
-					Text("自动更新与签名")
-				}
-			}
-			.accessibilityIdentifier("settings-automation")
-		} header: {
-			Text(.localized("General"))
-		} footer: {
-			Text(.localized("The tab SignOs opens every time you launch it."))
-		}
-	}
-
-	@ViewBuilder
-	private func _data() -> some View {
-		Section {
-			NavigationLink(destination: PersonalSettings()) {
-                HStack(spacing: 12) {
-                    WSIconTile(systemImage: "person.badge.key.fill", color: .indigo)
-                    Text("Apple 账号与个人签名")
-                }
-            }
-            NavigationLink(destination: CertificatesView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "checkmark.seal.fill", color: .green)
-					Text(.localized("Certificates"))
-				}
-			}
-
-			NavigationLink(destination: StorageView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "internaldrive.fill", color: .blue)
-					Text(.localized("Storage"))
-				}
-			}
-
-			NavigationLink(destination: LogsView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "doc.text.magnifyingglass", color: .teal)
-					Text("日志")
-				}
-			}
-			.accessibilityIdentifier("settings-logs")
-
-			NavigationLink(destination: ActivityView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "clock.arrow.circlepath", color: .indigo)
-					Text(.localized("Activity"))
-				}
-			}
-
-			NavigationLink(destination: CertHealthView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "stethoscope", color: .red)
-					Text(.localized("Certificate Health"))
-				}
-			}
-
-			NavigationLink(destination: BackupRestoreView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "arrow.up.arrow.down.square.fill", color: .brown)
-					Text(.localized("Backup & Restore"))
-				}
-			}
-		} header: {
-			Text(.localized("Data"))
-		} footer: {
-			Text(.localized("Certificates used for signing apps, and storage used by the app."))
-		}
-	}
-
-	@ViewBuilder
-	private func _signing() -> some View {
-		Section {
-			NavigationLink(destination: ConfigurationView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "slider.horizontal.3", color: .purple)
-					Text(.localized("Signing Options"))
-				}
-			}
-			NavigationLink(destination: ArchiveView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "archivebox.fill", color: .orange)
-					Text(.localized("Archive & Compression"))
-				}
-			}
-			NavigationLink(destination: InstallationView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "arrow.down.circle.fill", color: .blue)
-					Text(.localized("Installation"))
-				}
-			}
-			NavigationLink(destination: TweakVaultView()) {
-				HStack(spacing: 12) {
-					WSIconTile(systemImage: "puzzlepiece.extension.fill", color: .mint)
-					Text(.localized("Tweak Vault"))
-				}
-			}
-		} header: {
-			Text(.localized("Signing"))
-		} footer: {
-			Text(.localized("Fine-tune how apps are installed, compressed and modified."))
-		}
-	}
-
-	@ViewBuilder
-	private func _appearance() -> some View {
-		Section {
 			NavigationLink(destination: AppearanceView()) {
 				HStack(spacing: 12) {
 					WSIconTile(systemImage: "paintbrush.fill", color: .pink)
 					Text(.localized("Appearance"))
 				}
 			}
-		} header: {
-			Text(.localized("Appearance"))
-		}
-	}
 
-	@ViewBuilder
-	private func _privacy() -> some View {
-		Section {
 			Toggle(isOn: Binding(
 				get: { _biometricLock },
 				set: { enable in
@@ -262,36 +202,40 @@ extension SettingsView {
 			}
 			.tint(.accentColor)
 		} header: {
-			Text(.localized("Privacy"))
+			Text("外观与安全")
 		} footer: {
-			Text(.localized("Require Face ID to open SignOs."))
+			Text("配置启动默认页、界面主题色，以及进入 SignOs 时的面容 ID / 锁屏密码验证。")
 		}
 	}
 
 	@ViewBuilder
-	private func _misc() -> some View {
+	private func _dataAndDiagnostics() -> some View {
 		Section {
-			Button {
-				UIApplication.open(URL.documentsDirectory.toSharedDocumentsURL()!)
-			} label: {
+			NavigationLink(destination: StorageView()) {
 				HStack(spacing: 12) {
-					WSIconTile(systemImage: "folder.fill", color: .yellow)
-					Text(.localized("Open Documents"))
+					WSIconTile(systemImage: "internaldrive.fill", color: .blue)
+					Text("存储与文件")
 				}
 			}
-			.foregroundStyle(.primary)
 
-			Button {
-				UIApplication.open(FileManager.default.archives.toSharedDocumentsURL()!)
-			} label: {
+			NavigationLink(destination: BackupRestoreView()) {
 				HStack(spacing: 12) {
-					WSIconTile(systemImage: "archivebox.fill", color: .orange)
-					Text(.localized("Open Archives"))
+					WSIconTile(systemImage: "arrow.up.arrow.down.square.fill", color: .brown)
+					Text(.localized("Backup & Restore"))
 				}
 			}
-			.foregroundStyle(.primary)
+
+			NavigationLink(destination: LogsView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "doc.text.magnifyingglass", color: .teal)
+					Text("日志与活动")
+				}
+			}
+			.accessibilityIdentifier("settings-logs")
 		} header: {
-			Text(.localized("Files"))
+			Text("数据与诊断")
+		} footer: {
+			Text("查看并清理本地安装包与归档目录，导出或恢复配置备份，排查运行日志与后台活动。")
 		}
 	}
 

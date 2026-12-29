@@ -64,9 +64,9 @@ struct AutomationSettingsView: View {
 					.disabled(!autoRenewEnabled)
 				Toggle("证书撤销时自动重签", isOn: $selfHealRevoked)
 			} header: {
-				Text("证书续签与自愈")
+				Text("签名证书续签与自愈")
 			} footer: {
-				Text("仅当存在兼容且健康的替代证书时才会自动重签，不会破坏已有签名身份。")
+				Text("仅作用于已导入的签名证书，且仅在存在兼容且健康的替代证书时自动重签。Apple 账号个人签名（7 天）的续签策略请在「设置 → Apple 账号与个人签名」中单独调整。")
 			}
 		}
 		.navigationTitle("自动更新与签名")

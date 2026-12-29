@@ -11,6 +11,7 @@ import NimbleViews
 // MARK: - View
 struct InstallationView: View {
 	@AppStorage("Feather.installationMethod") private var _installationMethod: Int = 0
+	@ObservedObject private var _direct = DirectInstallation.shared
 	@State private var _showMethodChangedAlert = false
 
 	private let _installationMethods: [String] = [
@@ -21,7 +22,7 @@ struct InstallationView: View {
 	
 	// MARK: Body
 	var body: some View {
-		NBList(.localized("Installation")) {
+		NBList("安装与设备连接") {
 			Section {
 				Picker(.localized("Installation Type"), systemImage: "arrow.down.app", selection: $_installationMethod) {
 					ForEach(_installationMethods.indices, id: \.description) { index in
@@ -38,6 +39,24 @@ struct InstallationView: View {
 				TunnelView()
             } else if _installationMethod == 2 {
                 DirectSettings()
+			}
+
+			if _installationMethod != 2 {
+				Section {
+					NavigationLink {
+						DirectConnectionSettingsView()
+					} label: {
+						LabeledContent("免 VPN 直连与热点") {
+							Text(_direct.hasImportedPair ? "已导入配对文件" : "未配置")
+								.font(.caption)
+								.foregroundStyle(_direct.hasImportedPair ? Color.green : Color.secondary)
+						}
+					}
+				} header: {
+					Text("设备直连（状态检测与个人签名共用）")
+				} footer: {
+					Text("即使使用服务端或 IDevice 安装，也可以在这里统一管理 Lockdown 配对文件与热点助手，供应用页安装状态查询与个人签名共用。")
+				}
 			}
 		}
 		.onChange(of: _installationMethod) { newValue in

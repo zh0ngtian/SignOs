@@ -46,7 +46,19 @@ struct SourcesView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
-                    WSHeroHeader(eyebrow: "SignOs", title: .localized("Sources"))
+                    HStack(alignment: .bottom, spacing: 12) {
+                        WSHeroHeader(eyebrow: "SignOs", title: .localized("Sources"))
+                        Button { isAdding = true } label: {
+                            Image(systemName: "plus")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(WSSurface.card))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(.localized("Add Source"))
+                        .accessibilityIdentifier("sources-add-button")
+                    }
                     if !sources.isEmpty {
                         searchBar
                     }
@@ -62,10 +74,12 @@ struct SourcesView: View {
                     }
                     if !trimmedSearch.isEmpty {
                         searchResultsSection
-                    } else {
-                        VStack(spacing: WSSpacing.md) {
-                            ForEach(sources) { source in sourceCard(source) }
-                        }
+                    } else if sources.isEmpty {
+                        WSEmptyState(
+                            icon: "externaldrive.badge.plus",
+                            title: "暂无软件源",
+                            message: "添加软件源后即可浏览、搜索并安装应用。"
+                        )
                         Button { isAdding = true } label: {
                             Label(.localized("Add Source"), systemImage: "plus.circle.fill")
                                 .font(.body.weight(.semibold))
@@ -74,6 +88,10 @@ struct SourcesView: View {
                                 .background(WSRadius.continuous(WSRadius.lg).fill(WSSurface.cardFaded))
                         }
                         .buttonStyle(.borderless)
+                    } else {
+                        VStack(spacing: WSSpacing.md) {
+                            ForEach(sources) { source in sourceCard(source) }
+                        }
                     }
                 }
                 .padding(.horizontal, WSSpacing.screenPadding)

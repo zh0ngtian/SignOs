@@ -43,9 +43,35 @@ final class PersonalSigning: ObservableObject {
             quota = ""
         }
     }
+    static let autoRenewKey = "SignOs.personalAutoRenewEnabled"
+    static let renewThresholdDaysKey = "SignOs.personalRenewThresholdDays"
+
+    var isAutoRenewEnabled: Bool {
+        get {
+            if let value = defaults.object(forKey: Self.autoRenewKey) as? Bool { return value }
+            return AutoUpdateManager.shared.isAutoRenewEnabled
+        }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Self.autoRenewKey)
+        }
+    }
+
+    var renewThresholdDays: Int {
+        get {
+            let raw = (defaults.object(forKey: Self.renewThresholdDaysKey) as? Int)
+                ?? AutoUpdateManager.shared.renewThresholdDays
+            return min(max(raw, 1), 6)
+        }
+        set {
+            objectWillChange.send()
+            defaults.set(min(max(newValue, 1), 6), forKey: Self.renewThresholdDaysKey)
+        }
+    }
+
     var teams: [PersonalTeam] { accounts.first { $0.id == selected }?.teams ?? [] }
     var configured: Bool { !team.isEmpty && teams.contains { $0.id == team } }
-    var threshold: TimeInterval { Double(AutoUpdateManager.shared.renewThresholdDays) * 86400 }
+    var threshold: TimeInterval { Double(renewThresholdDays) * 86400 }
     var due: [Record] { records.values.filter { $0.expires.timeIntervalSinceNow <= threshold } }
     private let defaults = UserDefaults.standard
     private var lastCheck = Date.distantPast
@@ -337,7 +363,7 @@ final class PersonalSigning: ObservableObject {
 
     func checkAutomatically() async -> Bool {
         guard !busy, DirectInstallation.shared.waiting == nil,
-            AutoUpdateManager.shared.isAutoRenewEnabled,
+            isAutoRenewEnabled,
             !defaults.bool(forKey: "SignOs.biometricLock"),
             !due.isEmpty, Date().timeIntervalSince(lastCheck) > 3600
         else { return true }

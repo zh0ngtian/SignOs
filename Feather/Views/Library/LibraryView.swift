@@ -63,8 +63,38 @@ struct LibraryView: View {
             canQuery: scenePhase == .active && !direct.installing, refreshID: installationRefreshID)
         NavigationStack {
             ScrollView {
+                let replaceable = applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
-                    WSHeroHeader(eyebrow: "\(applications.count) 个应用", title: "应用")
+                    HStack(alignment: .bottom, spacing: 10) {
+                        WSHeroHeader(eyebrow: "\(applications.count) 个应用", title: "应用")
+                        Menu {
+                            Button("从文件导入", systemImage: "folder") { importing = true }
+                            Button("从 URL 导入", systemImage: "link") { importingURL = true }
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.tint)
+                                .frame(width: 40, height: 40)
+                                .background(Circle().fill(WSSurface.card))
+                        }
+                        .accessibilityLabel("添加应用")
+                        .accessibilityIdentifier("library-add-button")
+                        if !replaceable.isEmpty {
+                            Menu {
+                                Button("批量更换证书并重新签名", systemImage: "checkmark.seal") {
+                                    replacement = CertificateReplacementRequest(apps: replaceable)
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 40, height: 40)
+                                    .background(Circle().fill(WSSurface.card))
+                            }
+                            .accessibilityLabel("更多应用操作")
+                            .accessibilityIdentifier("library-more-button")
+                        }
+                    }
                     searchBar
                     if !personal.records.isEmpty {
                         HStack {
@@ -125,11 +155,8 @@ struct LibraryView: View {
                         }
                     }
                     ForEach(unknownDownloads) { WSDownloadCard(download: $0) }
-                    addApp
-                    let replaceable = applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)
-                    if !replaceable.isEmpty {
-                        Button("批量更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: replaceable) }
-                            .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+                    if applications.isEmpty {
+                        addApp
                     }
                 }
                 .padding(.horizontal, WSSpacing.screenPadding).padding(.top, 4).padding(.bottom, 28)
