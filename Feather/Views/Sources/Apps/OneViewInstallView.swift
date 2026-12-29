@@ -469,7 +469,7 @@ extension OneViewInstallView {
 				.buttonStyle(.plain)
 
 				Text(phase == .needsSign
-					? "已下载。可在「设置 → 自动更新与签名」中开启自动签名实现一键安装。"
+					? "已下载。可在「设置 → 自动签名与续签」中开启自动签名实现一键安装。"
 					: "将自动下载、签名并准备安装。")
 					.font(.caption)
 					.foregroundStyle(.secondary)

@@ -2,14 +2,12 @@
 //  AutoUpdateManager.swift
 //  Feather
 //
-//  App Store-style automatic updates: periodically compares installed
-//  apps against their repositories, silently downloads, signs and
-//  (where the installation method allows) installs updates.
+//  Handles manual update checking, notification/badge updates,
+//  and automatic certificate renewal / self-healing.
 //
 
 import Foundation
 import CoreData
-import Network
 import UIKit
 import UserNotifications
 import BackgroundTasks
@@ -27,12 +25,9 @@ final class AutoUpdateManager: ObservableObject {
 	static let autoDownloadPrefix = SignOsAuto.downloadPrefix
 
 	private enum Keys {
-		static let autoUpdateEnabled = "SignOs.autoUpdateEnabled"
 		static let autoRenewEnabled = "SignOs.autoRenewEnabled"
 		static let notificationsEnabled = "SignOs.notificationsEnabled"
-		static let perAppAutoUpdate = "SignOs.perAppAutoUpdate"
 		static let lastCheck = "SignOs.lastUpdateCheck"
-		static let intervalHours = "SignOs.autoUpdateInterval"
 		static let renewThresholdDays = "SignOs.renewThresholdDays"
 		static let renewedUUIDs = "SignOs.renewedUUIDs"
 	}
@@ -41,32 +36,12 @@ final class AutoUpdateManager: ObservableObject {
 	private let checkCoordinator = UpdateCheckCoordinator()
 
 	private var _timer: Timer?
-	private let _pathMonitor = NWPathMonitor()
-	private var _networkPath: NWPath?
 
 	// MARK: - Settings (UserDefaults backed so views can bind with @AppStorage)
-
-	var isWifiOnly: Bool {
-		get { UserDefaults.standard.object(forKey: "SignOs.autoUpdateWifiOnly") as? Bool ?? false }
-		set { UserDefaults.standard.set(newValue, forKey: "SignOs.autoUpdateWifiOnly") }
-	}
 
 	var isSelfHealEnabled: Bool {
 		get { UserDefaults.standard.object(forKey: "SignOs.selfHealRevoked") as? Bool ?? true }
 		set { UserDefaults.standard.set(newValue, forKey: "SignOs.selfHealRevoked") }
-	}
-
-	var isNightWindowOnly: Bool {
-		get { UserDefaults.standard.object(forKey: "SignOs.autoUpdateNightOnly") as? Bool ?? false }
-		set { UserDefaults.standard.set(newValue, forKey: "SignOs.autoUpdateNightOnly") }
-	}
-
-	var isAutoUpdateEnabled: Bool {
-		get { UserDefaults.standard.object(forKey: Keys.autoUpdateEnabled) as? Bool ?? true }
-		set {
-			UserDefaults.standard.set(newValue, forKey: Keys.autoUpdateEnabled)
-			if newValue { tick() }
-		}
 	}
 
 	var isAutoRenewEnabled: Bool {
@@ -80,11 +55,6 @@ final class AutoUpdateManager: ObservableObject {
 			UserDefaults.standard.set(newValue, forKey: Keys.notificationsEnabled)
 			if newValue { requestNotificationAuthorization() }
 		}
-	}
-
-	var intervalHours: Double {
-		get { UserDefaults.standard.object(forKey: Keys.intervalHours) as? Double ?? 6.0 }
-		set { UserDefaults.standard.set(newValue, forKey: Keys.intervalHours) }
 	}
 
 	var renewThresholdDays: Int {
@@ -101,15 +71,8 @@ final class AutoUpdateManager: ObservableObject {
 
 	private init() {}
 
-	/// Boots the periodic checker. Called once on app launch.
+	/// Boots the periodic certificate renewal checker. Called once on app launch.
 	func start() {
-		_pathMonitor.pathUpdateHandler = { [weak self] path in
-			Task { @MainActor [weak self] in
-				self?._networkPath = path
-			}
-		}
-		_pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
-
 		_timer?.invalidate()
 		_timer = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { [weak self] _ in
 			Task { @MainActor [weak self] in
@@ -119,32 +82,9 @@ final class AutoUpdateManager: ObservableObject {
 		tick()
 	}
 
-	/// Runs a check if the configured interval has elapsed and the
-	/// network/time constraints allow it.
+	/// Checks certificate renewals on launch/foreground without automatically checking or downloading app updates.
 	func tick() {
-		if UpdateManager.shared.lastCheckedDate != nil, let last = lastCheckDate, Date().timeIntervalSince(last) < intervalHours * 3600 {
-			checkRenewals()
-			return
-		}
-
-		guard _networkAllowed(), _withinWindow() else {
-			checkRenewals()
-			return
-		}
-
-		Task { await checkNow(notifyWhenClean: false) }
-	}
-
-	private func _networkAllowed() -> Bool {
-		guard isWifiOnly else { return true }
-		guard let path = _networkPath, path.status == .satisfied else { return true }
-		return !path.isExpensive
-	}
-
-	private func _withinWindow() -> Bool {
-		guard isNightWindowOnly else { return true }
-		let hour = Calendar.current.component(.hour, from: Date())
-		return hour >= 22 || hour < 6
+		checkRenewals()
 	}
 
 	// MARK: - Checking
@@ -201,8 +141,7 @@ final class AutoUpdateManager: ObservableObject {
 
 		_updateBadge(updates.count)
 
-		if !isAutoUpdateEnabled || !_networkAllowed() || !_withinWindow() {
-			if silent { return updates.count }
+		if !silent {
 			let body: String
 			if
 				updates.count == 1,
@@ -217,31 +156,6 @@ final class AutoUpdateManager: ObservableObject {
 				body = .localized("%lld apps have new versions available.", arguments: updates.count)
 			}
 			notify(title: .localized("Updates Available"), body: body, identifier: "signos.updates.available")
-			return updates.count
-		}
-
-		let disabledSourceURLs = _disabledSourceURLs()
-
-		var started = 0
-		for update in updates {
-			guard isAutoUpdateEnabled(for: update.managedIdentifier ?? update.bundleIdentifier) else { continue }
-			guard !_matchesDisabledSource(update.sourceURL, disabled: disabledSourceURLs) else { continue }
-			let jobId = "\(Self.autoDownloadPrefix)_\(update.localUUID)"
-			guard DownloadManager.shared.getDownload(by: jobId) == nil else { continue }
-
-            guard AppOperations.update(update, automatic: true) else { continue }
-			ActivityLog.shared.log(.downloaded, app: update.appName)
-			started += 1
-		}
-
-		if started > 0 {
-			notify(
-				title: .localized("Updating Apps"),
-				body: started == 1
-					? .localized("Downloading %@ in the background.", arguments: updates.count == 1 ? updates[0].appName : String.localized("1 app"))
-					: .localized("Downloading %lld app updates in the background.", arguments: started),
-				identifier: "signos.updates.downloading"
-			)
 		}
 
 		return updates.count
@@ -257,41 +171,11 @@ final class AutoUpdateManager: ObservableObject {
 		_updateBadge(UpdateManager.shared.updates.count)
 	}
 
-	// MARK: - Per-source rules
-
-	func isSourceAutoUpdateEnabled(_ source: AltSource) -> Bool {
-		let overrides = UserDefaults.standard.dictionary(forKey: "SignOs.sourceAutoUpdate") as? [String: Bool] ?? [:]
-		return overrides[source.identifier ?? ""] ?? true
-	}
-
-	func setSourceAutoUpdate(_ enabled: Bool, for source: AltSource) {
-		var overrides = UserDefaults.standard.dictionary(forKey: "SignOs.sourceAutoUpdate") as? [String: Bool] ?? [:]
-		overrides[source.identifier ?? ""] = enabled
-		UserDefaults.standard.set(overrides, forKey: "SignOs.sourceAutoUpdate")
-	}
-
-	private func _disabledSourceURLs() -> Set<String> {
-		let overrides = UserDefaults.standard.dictionary(forKey: "SignOs.sourceAutoUpdate") as? [String: Bool] ?? [:]
-		return Set(
-			_fetchSources()
-				.filter { overrides[$0.identifier ?? ""] == false }
-				.compactMap { $0.sourceURL?.absoluteString }
-		)
-	}
-
-	private func _matchesDisabledSource(_ url: URL, disabled: Set<String>) -> Bool {
-		var string = url.absoluteString
-		if string.hasSuffix("/") {
-			string = String(string.dropLast())
-		}
-		return disabled.contains(string)
-	}
-
 	// MARK: - Shortcuts
 
-	/// Downloads every pending update through the automatic pipeline.
+	/// Downloads every pending update when explicitly invoked via Shortcuts.
 	func downloadAllPendingUpdates() async -> Int {
-		await checkNow(notifyWhenClean: false)
+		await checkNow(notifyWhenClean: false, silent: true)
 
 		var started = 0
 		for update in UpdateManager.shared.updates.values {
@@ -302,20 +186,6 @@ final class AutoUpdateManager: ObservableObject {
 			started += 1
 		}
 		return started
-	}
-
-	// MARK: - Per-app auto-update
-
-	func isAutoUpdateEnabled(for identifier: String) -> Bool {
-		guard isAutoUpdateEnabled else { return false }
-		let overrides = UserDefaults.standard.dictionary(forKey: Keys.perAppAutoUpdate) as? [String: Bool]
-		return overrides?[identifier] ?? true
-	}
-
-	func setAutoUpdate(_ enabled: Bool, for identifier: String) {
-		var overrides = UserDefaults.standard.dictionary(forKey: Keys.perAppAutoUpdate) as? [String: Bool] ?? [:]
-		overrides[identifier] = enabled
-		UserDefaults.standard.set(overrides, forKey: Keys.perAppAutoUpdate)
 	}
 
 	// MARK: - Certificate renewal
@@ -430,7 +300,7 @@ final class AutoUpdateManager: ObservableObject {
 		) { task in
 			let work = Task { @MainActor in
                 let renewed = await PersonalSigning.shared.checkAutomatically()
-                if !Task.isCancelled { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, silent: true) }
+                if !Task.isCancelled { AutoUpdateManager.shared.checkRenewals() }
 				AutoUpdateManager.shared.scheduleBackgroundRefresh()
 				task.setTaskCompleted(success: renewed && !Task.isCancelled)
             }

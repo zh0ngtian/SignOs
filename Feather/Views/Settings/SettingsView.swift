@@ -128,7 +128,7 @@ extension SettingsView {
 			NavigationLink(destination: AutomationSettingsView()) {
 				HStack(spacing: 12) {
 					WSIconTile(systemImage: "arrow.triangle.2.circlepath.circle.fill", color: .cyan)
-					Text("自动更新与签名")
+					Text("自动签名与续签")
 				}
 			}
 			.accessibilityIdentifier("settings-automation")
@@ -143,7 +143,7 @@ extension SettingsView {
 		} header: {
 			Text("安装与自动化")
 		} footer: {
-			Text("统一管理安装方式、免 VPN 直连配对文件、后台自动更新与默认签名参数。")
+			Text("统一管理安装方式、设备配对连接、自动签名、证书续签与默认签名参数。")
 		}
 	}
 

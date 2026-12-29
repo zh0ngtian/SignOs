@@ -51,18 +51,14 @@ contributors for their work, this wouldn't exist without them.
 
 模拟器不能证明 Apple 登录、真机直连、覆盖后的数据保留或原描述文件过期后的可启动性。请先用测试应用在目标设备验证，再用于重要应用。
 
-### Automatic Updates
+### App Updates
 - Enabled repositories jointly supply the newest version for each app; equal versions prefer the current or explicitly selected source. Manual imports and multiple repositories can share a Bundle ID.
 - Repository URL migrations keep existing app update links when the fetched source
   retains the same nonempty repository identifier. Legacy records without an
   identifier continue to require the original URL.
-- Background update checks on a schedule you pick (hourly to daily)
-- Updates download, sign and install themselves with zero interaction
-- Auto-fire install prompts and Tap-to-install notifications
+- Manual update checks on demand in the Applications tab, with automatic signing and install prompts after downloaded updates
 - Fully silent installs with the paired device (tunnel) method
-- Wi-Fi only downloads and night-only install window
 - Skip This Version and Hold Updates per app
-- Auto-update toggles per app and per source
 - Live download progress in Notification Center with speed and ETA
 - What's New text from the source in each Available Updates card and update notification;
   multiline notes are shown in full, with a localized fallback when no notes are provided

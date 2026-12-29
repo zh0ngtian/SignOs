@@ -220,7 +220,7 @@ extension CertificatesView {
 				} header: {
 					Text("维护与健康")
 				} footer: {
-					Text("证书到期自动续签与撤销自动重签可在「设置 → 自动更新与签名」中开启或调整。")
+					Text("证书到期自动续签与撤销自动重签可在「设置 → 自动签名与续签」中开启或调整。")
 				}
 
 				if let message = _revocationMessage ?? _renewMessage {

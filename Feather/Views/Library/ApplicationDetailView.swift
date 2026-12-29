@@ -69,7 +69,6 @@ struct ApplicationDetailView: View {
         let status: DeviceInstallationSnapshot.Status = usesDeviceStatusQuery
             ? direct.installedApplications.status(for: identifier)
             : .unknown
-        let globalAutoUpdateEnabled = AutoUpdateManager.shared.isAutoUpdateEnabled
         let isCheckingUpdates = checker.isAutoChecking || updates.isChecking
         Form {
             if let application {
@@ -155,10 +154,6 @@ struct ApplicationDetailView: View {
                     PersonalActions(app: application.primary, id: identifier)
                 }
                 Section {
-                    Toggle("自动更新", isOn: Binding(get: { AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier) }, set: {
-                        AutoUpdateManager.shared.setAutoUpdate($0, for: identifier); ruleRevision += 1
-                    }))
-                    .disabled(!globalAutoUpdateEnabled)
                     Toggle("暂停版本更新", isOn: Binding(get: { updates.isHeld(for: identifier) }, set: {
                         updates.setHeld($0, for: identifier); ruleRevision += 1
                         Task { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false) }
@@ -177,10 +172,6 @@ struct ApplicationDetailView: View {
                     }
                 } header: {
                     Text("更新设置")
-                } footer: {
-                    if !globalAutoUpdateEnabled {
-                        Text("全局自动更新已关闭，请在「设置 → 自动更新与签名」中开启。")
-                    }
                 }
                 Section {
                     ForEach(alternatives, id: \.sourceProvenance.sourceVersionID) { candidate in
