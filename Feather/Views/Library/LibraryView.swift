@@ -61,7 +61,7 @@ struct LibraryView: View {
     var body: some View {
         let filtered = self.filtered
         let query = InstallationQuery(identifiers: Set(applications.compactMap(\.deviceIdentifier)),
-            canQuery: scenePhase == .active && !direct.installing && !remote.installing,
+            canQuery: scenePhase == .active && !direct.installing && !remote.installing && !remote.busy,
             remoteConnected: remote.connected,
             refreshID: installationRefreshID)
         NavigationStack {
@@ -200,6 +200,7 @@ struct LibraryView: View {
             .task { access.cleanupDeletedSubscriptions() }
             .onAppear {
                 if scope == "expiring" && personal.records.isEmpty { scope = "all" }
+                installationRefreshID = UUID()
             }
             .onChange(of: personal.records.isEmpty) { _, isEmpty in
                 if isEmpty && scope == "expiring" { scope = "all" }

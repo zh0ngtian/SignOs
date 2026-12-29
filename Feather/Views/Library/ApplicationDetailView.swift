@@ -11,6 +11,7 @@ struct ApplicationDetailView: View {
     let identifier: String
     let packageUUID: String?
     @ObservedObject private var direct = DirectInstallation.shared
+    @ObservedObject private var remote = RemotePairingInstallation.shared
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
     @ObservedObject private var access = SourceAccessManager.shared
@@ -211,7 +212,13 @@ struct ApplicationDetailView: View {
             }
         }
         .navigationTitle(application?.primary.name ?? "应用详情")
-        .navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(identifier)|\(remote.connected)|\(remote.busy)|\(remote.installing)") {
+            guard !remote.busy, !remote.installing, !direct.installing else { return }
+            if direct.installedApplications.status(for: identifier) == .unknown {
+                await direct.refreshInstalledApplications(for: [identifier])
+            }
+        }.toolbar(.visible, for: .navigationBar)
         .navigationDestination(isPresented: Binding(
             get: { inspectingPackage != nil },
             set: { if !$0 { inspectingPackage = nil } }

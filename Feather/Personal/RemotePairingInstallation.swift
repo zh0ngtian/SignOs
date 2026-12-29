@@ -132,22 +132,25 @@ final class RemotePairingInstallation: ObservableObject {
     func queryInstalledApplications(for identifiers: Set<String>) async -> [String: DeviceInstalledApplication]? {
         guard connected, !busy, !installing else { return nil }
         guard !identifiers.isEmpty else { return [:] }
-        guard let reply = try? await PersonalBridge.request(
-            "rpInstalledApps",
-            [:],
-            bundles: identifiers.sorted()
-        ) else {
+        do {
+            let reply = try await PersonalBridge.request(
+                "rpInstalledApps",
+                [:],
+                bundles: identifiers.sorted()
+            )
+            guard reply.connected == true, let applications = reply.installedApps else {
+                connected = false
+                serviceCount = nil
+                status = "未连接"
+                return nil
+            }
+            connected = true
+            if let count = reply.services { serviceCount = count }
+            return applications
+        } catch {
+            record("状态查询失败：\(error.localizedDescription)")
             return nil
         }
-        guard reply.connected == true, let applications = reply.installedApps else {
-            connected = false
-            serviceCount = nil
-            status = "未连接"
-            return nil
-        }
-        connected = true
-        if let count = reply.services { serviceCount = count }
-        return applications
     }
 
     func reconnect(interactive: Bool) async throws {
@@ -218,7 +221,7 @@ final class RemotePairingInstallation: ObservableObject {
             throw PersonalFailure("离线窗口过短，请确认“\(HotspotLink.name)”中的等待时间不少于 6 秒。")
         }
 
-        try await establishTunnel(pairBase64: pairBase64)
+        try await establishTunnel(pairBase64: pairBase64, markConnected: false)
         detail = "隧道已建立，等待关闭飞行模式并恢复网络…"
 
         let returnDeadline = clock.now.advanced(by: .seconds(25))
@@ -242,15 +245,17 @@ final class RemotePairingInstallation: ObservableObject {
         record("\(network.rawValue)已恢复，原隧道应答正常")
     }
 
-    private func establishTunnel(pairBase64: String) async throws {
+    private func establishTunnel(pairBase64: String, markConnected: Bool = true) async throws {
         do {
             let reply = try await PersonalBridge.request("rpConnect", ["pair": pairBase64])
             guard reply.connected == true else {
                 throw PersonalFailure("配对隧道未能建立，请检查回环 VPN 与配对文件。")
             }
-            connected = true
             serviceCount = reply.services
-            status = "已连接"
+            if markConnected {
+                connected = true
+                status = "已连接"
+            }
             if let count = reply.services {
                 detail = "RSD · \(count) 项服务"
                 record("配对验证通过，RSD · \(count) 项服务")
