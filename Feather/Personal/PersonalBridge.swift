@@ -35,6 +35,20 @@ struct PersonalReply: Decodable {
     let certificate: Data?
     let developmentCertificates: [PersonalDevelopmentCertificate]?
     let profile: Data?
+    let active: Bool?
+    let sessionId: String?
+    let phase: String?
+    let port: Int?
+    let serviceIdentifier: String?
+    let txtRecords: [String: String]?
+    let pin: String?
+    let pinGeneration: Int?
+    let lastError: String?
+    let errorGeneration: Int?
+    let peerName: String?
+    let peerModel: String?
+    let peerUdid: String?
+    let pair: Data?
 
     var grants: [String: Any]? {
         guard let entitlements else { return nil }

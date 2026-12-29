@@ -14,19 +14,23 @@ final class RemotePairingInstallation: ObservableObject {
         case switching = "切换中"
     }
 
-    @Published private(set) var hasImportedPair = (try? PersonalKeychain.read("remote_pairing")) != nil
+    private static let pairedDeviceNameKey = "SignOs.remotePairing.deviceName"
+
+    @Published private(set) var hasImportedPair: Bool
+    @Published private(set) var pairedDeviceName: String?
     @Published private(set) var waiting: UUID?
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var installing = false
     @Published private(set) var network: NetworkKind = .checking
-    @Published private(set) var status = "未连接"
-    @Published private(set) var detail = "开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮连接。"
+    @Published private(set) var status: String
+    @Published private(set) var detail: String
     @Published private(set) var serviceCount: Int?
     @Published private(set) var udid: String?
     @Published private(set) var events: [String] = []
     @Published var missingShortcutPrompt = false
     var locked = false
+    var isPairingOnDevice = false
 
     private var callback: HotspotLink.Callback?
     private let monitor = NWPathMonitor()
@@ -45,6 +49,18 @@ final class RemotePairingInstallation: ObservableObject {
     }
 
     private init() {
+        let imported = (try? PersonalKeychain.read("remote_pairing")) != nil
+        self.hasImportedPair = imported
+        self.pairedDeviceName = imported ? UserDefaults.standard.string(forKey: Self.pairedDeviceNameKey) : nil
+        if imported {
+            self.status = "未连接"
+            self.detail = "开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮连接。"
+        } else {
+            self.status = "尚未配对"
+            self.detail = RemotePairingOnDevicePolicy.missingPairDetail(
+                majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+            )
+        }
         let initialWiFi = Self.hasActiveWiFiInterface()
         if initialWiFi {
             network = .wifi
@@ -89,11 +105,11 @@ final class RemotePairingInstallation: ObservableObject {
         if busy { record(kind.rawValue) }
         if kind == .wifi || kind == .offline {
             lastSilentAttempt = nil
-            if UIApplication.shared.applicationState != .background, !connected, hasImportedPair, !busy, !installing, !locked {
+            if UIApplication.shared.applicationState != .background, !connected, hasImportedPair, !busy, !installing, !locked, !isPairingOnDevice {
                 Task { await self.autoConnectIfNeeded(allowCellular: false) }
             }
         } else if kind == .cellular {
-            if UIApplication.shared.applicationState == .active, !connected, hasImportedPair, !busy, !installing, !locked {
+            if UIApplication.shared.applicationState == .active, !connected, hasImportedPair, !busy, !installing, !locked, !isPairingOnDevice {
                 Task { await self.autoConnectIfNeeded(allowCellular: true) }
             }
         }
@@ -135,8 +151,44 @@ final class RemotePairingInstallation: ObservableObject {
         let bytes = try await Task.detached(priority: .userInitiated) {
             try LockdownImport.readPickerCopy(url)
         }.value
+        try await storeValidatedPair(
+            bytes,
+            deviceName: nil,
+            statusText: "已导入配对文件",
+            detailText: "请确认已开启回环 VPN 后点击一键重连。",
+            eventNote: "已导入 Remote Pairing 配对文件"
+        )
+    }
+
+    func saveOnDevicePairing(_ bytes: Data, deviceName: String?) async throws {
+        let cleanedName = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = (cleanedName?.isEmpty == false) ? cleanedName : nil
+        let suffix = resolvedName.map { "（\($0)）" } ?? ""
+        try await storeValidatedPair(
+            bytes,
+            deviceName: resolvedName,
+            statusText: "已完成本机配对",
+            detailText: "配对文件已安全保存。开启回环 VPN 后即可一键重连。",
+            eventNote: "本机配对完成\(suffix)"
+        )
+    }
+
+    private func storeValidatedPair(
+        _ bytes: Data,
+        deviceName: String?,
+        statusText: String,
+        detailText: String,
+        eventNote: String
+    ) async throws {
         _ = try await PersonalBridge.request("validateRemotePair", ["pair": bytes.base64EncodedString()])
+        _ = try? await PersonalBridge.request("rpDisconnect", [:])
         try PersonalKeychain.write(bytes, "remote_pairing")
+        if let deviceName {
+            UserDefaults.standard.set(deviceName, forKey: Self.pairedDeviceNameKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.pairedDeviceNameKey)
+        }
+        pairedDeviceName = deviceName
         hasImportedPair = true
         manuallyDisconnected = false
         lastSilentAttempt = nil
@@ -144,8 +196,9 @@ final class RemotePairingInstallation: ObservableObject {
         connected = false
         serviceCount = nil
         udid = nil
-        status = "已导入配对文件"
-        detail = "请确认已开启回环 VPN 后点击一键重连。"
+        status = statusText
+        detail = detailText
+        record(eventNote)
         if network == .wifi {
             Task { await self.autoConnectIfNeeded(allowCellular: false) }
         }
@@ -154,7 +207,13 @@ final class RemotePairingInstallation: ObservableObject {
     func removePair() async throws {
         await disconnect(reason: "已移除 Remote Pairing 配对文件。")
         try PersonalKeychain.write(nil, "remote_pairing")
+        UserDefaults.standard.removeObject(forKey: Self.pairedDeviceNameKey)
+        pairedDeviceName = nil
         hasImportedPair = false
+        status = "尚未配对"
+        detail = RemotePairingOnDevicePolicy.missingPairDetail(
+            majorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        )
     }
 
     func disconnect(reason: String = "已手动断开。") async {
@@ -200,7 +259,7 @@ final class RemotePairingInstallation: ObservableObject {
         let isWiFiOrOffline = network == .wifi || network == .offline || (network == .checking && Self.hasActiveWiFiInterface())
         let isCellular = allowCellular && network == .cellular
         let isAppActive = UIApplication.shared.applicationState == .active
-        let isBusyOrInstalling = busy || installing || silentConnecting || waiting != nil
+        let isBusyOrInstalling = busy || installing || silentConnecting || waiting != nil || isPairingOnDevice
         let inCooldown: Bool = {
             if isWiFiOrOffline {
                 return lastSilentAttempt.map { Date().timeIntervalSince($0) < 15 } ?? false

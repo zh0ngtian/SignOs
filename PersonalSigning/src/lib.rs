@@ -280,7 +280,7 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
     })));
     let seconds = match op.as_str() {
         "probe" | "installedApps" | "validateRemotePair" | "rpProbe" | "rpDisconnect"
-        | "rpInstalledApps" => 10,
+        | "rpInstalledApps" | "rpPairHostStart" | "rpPairHostStatus" | "rpPairHostStop" => 10,
         "rpConnect" => 25,
         "install" | "rpInstall" => 1200,
         "login" => 240,
@@ -303,7 +303,8 @@ fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
                     "validatePair" | "probe" | "installedApps" | "inspect" | "install"
                     | "refresh" => Box::pin(device::perform(&q)).await,
                     "validateRemotePair" | "rpConnect" | "rpProbe" | "rpDisconnect"
-                    | "rpInstalledApps" | "rpInspect" | "rpRefresh" | "rpInstall" => {
+                    | "rpInstalledApps" | "rpInspect" | "rpRefresh" | "rpInstall"
+                    | "rpPairHostStart" | "rpPairHostStatus" | "rpPairHostStop" => {
                         Box::pin(remote_pairing::perform(&q)).await
                     }
                     _ => bail!(Message("不支持的操作")),

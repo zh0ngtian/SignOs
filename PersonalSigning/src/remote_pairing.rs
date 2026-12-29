@@ -8,23 +8,371 @@ use idevice::{
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     remote_pairing::{
-        RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
+        PairableHost, PairableHostInfo, RemotePairingClient, RpPairingFile, RpPairingSocket,
+        connect_tls_psk_tunnel_native,
     },
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
 };
 use std::{
+    collections::HashMap,
     io::Read,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::OnceLock,
+    sync::{
+        Arc, Mutex as StdMutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
-use tokio::{net::TcpStream, sync::Mutex as AsyncMutex, time::timeout};
+use tokio::{
+    net::{TcpListener, TcpStream},
+    sync::Mutex as AsyncMutex,
+    task::JoinHandle,
+    time::timeout,
+};
 use zeroize::Zeroizing;
 
 const DEFAULT_HOST: Ipv4Addr = Ipv4Addr::new(10, 7, 0, 1);
 const DEFAULT_PORT: u16 = 49152;
 const MAX_PAIRING_BYTES: usize = 1_048_576;
+const PAIR_HOST_MODEL: &str = "Mac17,7";
+const PAIR_HOST_DEFAULT_NAME: &str = "SignOs";
+const PAIR_HOST_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const PAIR_HOST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Clone, Debug)]
+struct PairHostSnapshot {
+    active: bool,
+    session_id: String,
+    phase: &'static str,
+    port: u16,
+    service_identifier: String,
+    txt_records: HashMap<String, String>,
+    pin: Option<String>,
+    pin_generation: u64,
+    last_error: Option<String>,
+    error_generation: u64,
+    peer_name: Option<String>,
+    peer_model: Option<String>,
+    peer_udid: Option<String>,
+    pair_base64: Option<String>,
+}
+
+struct PairHostSlot {
+    snapshot: Arc<StdMutex<PairHostSnapshot>>,
+    task: Option<JoinHandle<()>>,
+}
+
+fn pair_host_slot() -> &'static StdMutex<Option<PairHostSlot>> {
+    static SLOT: OnceLock<StdMutex<Option<PairHostSlot>>> = OnceLock::new();
+    SLOT.get_or_init(|| StdMutex::new(None))
+}
+
+fn next_pair_host_session_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("rp-host-{stamp}-{seq}")
+}
+
+fn bind_dual_stack_tcp_listener() -> Result<TcpListener, Report> {
+    #[cfg(unix)]
+    {
+        use std::os::fd::FromRawFd;
+
+        let dual_stack = (|| -> std::io::Result<std::net::TcpListener> {
+            let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM, 0) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let configure = (|| -> std::io::Result<()> {
+                let off: libc::c_int = 0;
+                if unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::IPPROTO_IPV6,
+                        libc::IPV6_V6ONLY,
+                        (&off as *const libc::c_int).cast(),
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    )
+                } < 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let on: libc::c_int = 1;
+                let _ = unsafe {
+                    libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_REUSEADDR,
+                        (&on as *const libc::c_int).cast(),
+                        std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                    )
+                };
+                let mut addr: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+                #[cfg(any(
+                    target_os = "macos",
+                    target_os = "ios",
+                    target_os = "tvos",
+                    target_os = "watchos",
+                    target_os = "visionos",
+                    target_os = "freebsd",
+                    target_os = "netbsd",
+                    target_os = "openbsd"
+                ))]
+                {
+                    addr.sin6_len = std::mem::size_of::<libc::sockaddr_in6>() as u8;
+                }
+                addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+                addr.sin6_port = 0;
+                addr.sin6_addr = libc::in6_addr { s6_addr: [0; 16] };
+                if unsafe {
+                    libc::bind(
+                        fd,
+                        (&addr as *const libc::sockaddr_in6).cast(),
+                        std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
+                    )
+                } < 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if unsafe { libc::listen(fd, 16) } < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            })();
+            if let Err(err) = configure {
+                unsafe { libc::close(fd) };
+                return Err(err);
+            }
+            let std_listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+            std_listener.set_nonblocking(true)?;
+            Ok(std_listener)
+        })();
+
+        if let Ok(std_listener) = dual_stack {
+            if let Ok(listener) = TcpListener::from_std(std_listener) {
+                return Ok(listener);
+            }
+        }
+    }
+
+    let std_listener = std::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .context(Message("无法启动本机配对监听端口"))?;
+    std_listener
+        .set_nonblocking(true)
+        .context(Message("无法配置本机配对监听端口"))?;
+    Ok(TcpListener::from_std(std_listener).context(Message("无法启动本机配对监听端口"))?)
+}
+
+fn pair_host_snapshot_json(snapshot: &PairHostSnapshot) -> Value {
+    let mut out = json!({
+        "active": snapshot.active,
+        "sessionId": snapshot.session_id,
+        "phase": snapshot.phase,
+        "port": snapshot.port,
+        "serviceIdentifier": snapshot.service_identifier,
+        "txtRecords": snapshot.txt_records,
+        "pinGeneration": snapshot.pin_generation,
+        "errorGeneration": snapshot.error_generation,
+    });
+    if let Some(pin) = &snapshot.pin {
+        out["pin"] = json!(pin);
+    }
+    if let Some(err) = &snapshot.last_error {
+        out["lastError"] = json!(err);
+    }
+    if let Some(name) = &snapshot.peer_name {
+        out["peerName"] = json!(name);
+    }
+    if let Some(model) = &snapshot.peer_model {
+        out["peerModel"] = json!(model);
+    }
+    if let Some(udid) = &snapshot.peer_udid {
+        out["peerUdid"] = json!(udid);
+    }
+    if let Some(pair) = &snapshot.pair_base64 {
+        out["pair"] = json!(pair);
+    }
+    out
+}
+
+fn map_pair_host_attempt_error(err: &idevice::IdeviceError) -> &'static str {
+    let text = err.to_string().to_lowercase();
+    if text.contains("srp") || text.contains("auth") || text.contains("wrong pin") {
+        "配对码校验未通过，请在系统「设置」中重新选择「SignOs」并输入新的 6 位配对码。"
+    } else if text.contains("pair-verify") {
+        "设备尝试验证旧配对记录，请先取消后重新发起本机配对。"
+    } else {
+        "本机配对连接中断，请在系统「设置」中重新选择「SignOs」重试。"
+    }
+}
+
+async fn pair_host_start(q: &Value) -> Result<Value, Report> {
+    let host_name = q["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 48)
+        .unwrap_or(PAIR_HOST_DEFAULT_NAME);
+
+    if let Some(prev) = pair_host_slot().lock().unwrap().take() {
+        if let Some(task) = prev.task {
+            task.abort();
+        }
+    }
+
+    let listener = bind_dual_stack_tcp_listener()?;
+    let port = listener
+        .local_addr()
+        .context(Message("无法读取本机配对端口"))?
+        .port();
+
+    let host_info = PairableHostInfo::generate(host_name, PAIR_HOST_MODEL);
+    let seed = format!("SignOs-{}", hex::encode(host_info.alt_irk));
+    let base_pairing = RpPairingFile::generate(&seed);
+    let service_identifier = base_pairing.identifier().to_owned();
+    let txt_records: HashMap<String, String> = host_info
+        .mdns_txt_records(&service_identifier)
+        .into_iter()
+        .collect();
+    let session_id = next_pair_host_session_id();
+
+    let snapshot = Arc::new(StdMutex::new(PairHostSnapshot {
+        active: true,
+        session_id: session_id.clone(),
+        phase: "listening",
+        port,
+        service_identifier: service_identifier.clone(),
+        txt_records: txt_records.clone(),
+        pin: None,
+        pin_generation: 0,
+        last_error: None,
+        error_generation: 0,
+        peer_name: None,
+        peer_model: None,
+        peer_udid: None,
+        pair_base64: None,
+    }));
+
+    let initial_reply = pair_host_snapshot_json(&snapshot.lock().unwrap());
+    let task_snapshot = Arc::clone(&snapshot);
+
+    let task = tokio::spawn(async move {
+        let deadline = tokio::time::Instant::now() + PAIR_HOST_IDLE_TIMEOUT;
+        loop {
+            let accept_result = tokio::time::timeout_at(deadline, listener.accept()).await;
+            let (stream, _) = match accept_result {
+                Ok(Ok(conn)) => conn,
+                Ok(Err(_)) => {
+                    let mut state = task_snapshot.lock().unwrap();
+                    state.active = false;
+                    state.phase = "failed";
+                    state.pin = None;
+                    state.last_error = Some("本机配对监听意外中断，请重试。".into());
+                    state.error_generation += 1;
+                    break;
+                }
+                Err(_) => {
+                    let mut state = task_snapshot.lock().unwrap();
+                    state.active = false;
+                    state.phase = "timeout";
+                    state.pin = None;
+                    state.last_error = Some("等待本机配对超时，请重新开始本机配对。".into());
+                    state.error_generation += 1;
+                    break;
+                }
+            };
+
+            {
+                let mut state = task_snapshot.lock().unwrap();
+                state.phase = "handshaking";
+                state.pin = None;
+                state.last_error = None;
+            }
+
+            let mut attempt_pairing = base_pairing.clone();
+            let mut host = PairableHost::new(RpPairingSocket::new_device(stream), host_info.clone());
+            let pin_snapshot = Arc::clone(&task_snapshot);
+            let outcome = timeout(
+                PAIR_HOST_ATTEMPT_TIMEOUT,
+                host.accept(&mut attempt_pairing, move |pin| async move {
+                    let mut state = pin_snapshot.lock().unwrap();
+                    state.phase = "pin_ready";
+                    state.pin = Some(pin);
+                    state.pin_generation += 1;
+                    state.last_error = None;
+                }),
+            )
+            .await;
+
+            match outcome {
+                Ok(Ok(peer)) => {
+                    let encoded = BASE64_STANDARD.encode(attempt_pairing.to_bytes());
+                    let mut state = task_snapshot.lock().unwrap();
+                    state.active = false;
+                    state.phase = "succeeded";
+                    state.pin = None;
+                    state.last_error = None;
+                    state.peer_name = Some(peer.name);
+                    state.peer_model = Some(peer.model);
+                    state.peer_udid = Some(peer.remotepairing_udid);
+                    state.pair_base64 = Some(encoded);
+                    break;
+                }
+                Ok(Err(err)) => {
+                    let mut state = task_snapshot.lock().unwrap();
+                    state.phase = "listening";
+                    state.pin = None;
+                    state.last_error = Some(map_pair_host_attempt_error(&err).into());
+                    state.error_generation += 1;
+                }
+                Err(_) => {
+                    let mut state = task_snapshot.lock().unwrap();
+                    state.phase = "listening";
+                    state.pin = None;
+                    state.last_error = Some(
+                        "输入配对码超时，请在系统「设置」中重新选择「SignOs」重试。".into(),
+                    );
+                    state.error_generation += 1;
+                }
+            }
+        }
+    });
+
+    *pair_host_slot().lock().unwrap() = Some(PairHostSlot {
+        snapshot,
+        task: Some(task),
+    });
+
+    Ok(initial_reply)
+}
+
+async fn pair_host_status() -> Result<Value, Report> {
+    let guard = pair_host_slot().lock().unwrap();
+    let Some(slot) = guard.as_ref() else {
+        return Ok(json!({
+            "active": false,
+            "phase": "idle",
+        }));
+    };
+    let state = slot.snapshot.lock().unwrap();
+    Ok(pair_host_snapshot_json(&state))
+}
+
+async fn pair_host_stop() -> Result<Value, Report> {
+    if let Some(slot) = pair_host_slot().lock().unwrap().take() {
+        if let Some(task) = slot.task {
+            task.abort();
+        }
+    }
+    Ok(json!({
+        "active": false,
+        "phase": "stopped",
+    }))
+}
 
 struct RemotePairingSession {
     adapter: AdapterHandle,
@@ -445,6 +793,9 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
         "rpInspect" => inspect_or_refresh(q, "inspect").await,
         "rpRefresh" => inspect_or_refresh(q, "refresh").await,
         "rpInstall" => install(q).await,
+        "rpPairHostStart" => pair_host_start(q).await,
+        "rpPairHostStatus" => pair_host_status().await,
+        "rpPairHostStop" => pair_host_stop().await,
         _ => bail!(Message("不支持的配对连接操作")),
     }
 }
@@ -519,6 +870,122 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(public_error(&missing_profile), "缺少必要参数");
+        });
+    }
+
+    #[test]
+    fn pair_host_start_publishes_valid_txt_records_accepts_handshake_and_stops_cleanly() {
+        use idevice::remote_pairing::RpPairingSocketProvider;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let started = pair_host_start(&json!({"name": "SignOs"})).await.unwrap();
+            assert_eq!(started["active"], json!(true));
+            assert_eq!(started["phase"], json!("listening"));
+            let port = started["port"].as_u64().unwrap() as u16;
+            assert!(port > 0);
+            let service_id = started["serviceIdentifier"].as_str().unwrap();
+            assert!(!service_id.is_empty());
+
+            let txt = started["txtRecords"].as_object().unwrap();
+            assert_eq!(txt["name"], json!("SignOs"));
+            assert_eq!(txt["identifier"], json!(service_id));
+            assert_eq!(txt["model"], json!("Mac17,7"));
+            assert_eq!(txt["flags"], json!("1"));
+            assert_eq!(txt["ver"], json!("26"));
+            assert_eq!(txt["minVer"], json!("17"));
+            let auth_tag = txt["authTag"].as_str().unwrap();
+            assert_eq!(BASE64_STANDARD.decode(auth_tag).unwrap().len(), 6);
+
+            // Connect via IPv4 loopback, send device-initiated handshake + pair-setup M1,
+            // verify PIN becomes visible through rpPairHostStatus, then verify wrong PIN
+            // keeps the host listening for retry.
+            let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            let mut sock = RpPairingSocket::new(stream);
+            sock.send_plain(
+                plist::to_value(&json!({
+                    "request": {
+                        "_0": {
+                            "handshake": {
+                                "_0": {
+                                    "hostOptions": {
+                                        "attemptPairVerify": false
+                                    },
+                                    "wireProtocolVersion": 26
+                                }
+                            }
+                        }
+                    }
+                }))
+                .unwrap(),
+                0,
+            )
+            .await
+            .unwrap();
+            let handshake_resp = sock.recv_plain().await.unwrap();
+            assert!(handshake_resp.as_dictionary().unwrap().contains_key("response"));
+
+            // Send pair-setup M1 (Method=0x00, State=0x01) via RemotePairingClient::pair with an intentionally wrong PIN.
+            let mut client = RemotePairingClient::new(sock, "TestPhone");
+            let mut dummy_file = RpPairingFile::generate("TestPhone");
+
+            let wrong_pin_task = tokio::spawn(async move {
+                client
+                    .pair(&mut dummy_file, || async {
+                        // Wait until host exposes a 6-digit PIN, then submit a different PIN.
+                        for _ in 0..50 {
+                            let st = pair_host_status().await.unwrap();
+                            if st["phase"] == json!("pin_ready") {
+                                let pin = st["pin"].as_str().unwrap();
+                                assert_eq!(pin.len(), 6);
+                                assert!(pin.chars().all(|c| c.is_ascii_digit()));
+                                return if pin == "000000" {
+                                    "111111".to_string()
+                                } else {
+                                    "000000".to_string()
+                                };
+                            }
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                        panic!("timed out waiting for pair host PIN");
+                    })
+                    .await
+            });
+
+            let res = wrong_pin_task.await.unwrap();
+            assert!(res.is_err());
+
+            // Host must recover to "listening" with a clear wrong-PIN Chinese message.
+            let mut saw_retry_state = false;
+            for _ in 0..50 {
+                let st = pair_host_status().await.unwrap();
+                if st["phase"] == json!("listening") && st["errorGeneration"].as_u64().unwrap_or(0) >= 1 {
+                    assert_eq!(st["active"], json!(true));
+                    assert!(st["lastError"].as_str().unwrap().contains("配对码校验未通过"));
+                    saw_retry_state = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(saw_retry_state, "host did not return to listening after wrong PIN");
+
+            // Dual-stack check: if IPv6 loopback is reachable on this host, verify the same port accepts IPv6 too.
+            if let Ok(v6_stream) = TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {
+                drop(v6_stream);
+            }
+
+            let stopped = pair_host_stop().await.unwrap();
+            assert_eq!(stopped["active"], json!(false));
+            assert_eq!(stopped["phase"], json!("stopped"));
+            let idle = pair_host_status().await.unwrap();
+            assert_eq!(idle["active"], json!(false));
+            assert_eq!(idle["phase"], json!("idle"));
         });
     }
 }

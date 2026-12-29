@@ -197,6 +197,19 @@ import Foundation
             ) == .none
         )
 
-        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection, auto-connect policy")
+        // iOS 27+ on-device pairing policy.
+        precondition(!RemotePairingOnDevicePolicy.isSupported(majorVersion: 17))
+        precondition(!RemotePairingOnDevicePolicy.isSupported(majorVersion: 26))
+        precondition(RemotePairingOnDevicePolicy.isSupported(majorVersion: 27))
+        precondition(RemotePairingOnDevicePolicy.isSupported(majorVersion: 28))
+        precondition(RemotePairingOnDevicePolicy.formatPin("482913") == "482 913")
+        precondition(RemotePairingOnDevicePolicy.formatPin("000123") == "000 123")
+        precondition(RemotePairingOnDevicePolicy.formatPin("12345") == "12345")
+        precondition(RemotePairingOnDevicePolicy.missingPairDetail(majorVersion: 27).contains("本机免电脑配对"))
+        precondition(RemotePairingOnDevicePolicy.missingPairDetail(majorVersion: 26).contains("导入 Remote Pairing 配对文件"))
+        precondition(RemotePairingOnDevicePolicy.bonjourServiceType == "_remotepairing-pairable-host._tcp.")
+        precondition(RemotePairingOnDevicePolicy.bonjourDomain == "local.")
+
+        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection, auto-connect policy, on-device pairing policy")
     }
 }

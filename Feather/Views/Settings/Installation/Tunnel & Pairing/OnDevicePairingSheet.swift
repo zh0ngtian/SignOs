@@ -1,0 +1,401 @@
+//
+//  OnDevicePairingSheet.swift
+//  Feather (Remote Pairing)
+//
+
+import SwiftUI
+import UIKit
+
+struct OnDevicePairingSheet: View {
+	@Environment(\.dismiss) private var dismiss
+	@Environment(\.scenePhase) private var scenePhase
+	@ObservedObject private var remote = RemotePairingInstallation.shared
+	@StateObject private var host = RemotePairingOnDeviceHost()
+	@State private var copiedPin = false
+
+	let onConnectAfterSuccess: () -> Void
+
+	private var currentStep: Int {
+		switch host.phase {
+		case .idle, .starting:
+			return 1
+		case .listening:
+			return 2
+		case .handshaking, .pinReady:
+			return 3
+		case .succeeded:
+			return 4
+		case .failed:
+			return 0
+		}
+	}
+
+	var body: some View {
+		NavigationStack {
+			ScrollView {
+				VStack(spacing: 16) {
+					statusCard
+
+					if let retryHint = host.retryHint, host.isActive {
+						calloutCard(
+							icon: "arrow.clockwise.circle.fill",
+							tint: .orange,
+							title: "请重新选择「SignOs」",
+							message: retryHint
+						)
+					}
+
+					if host.isActive && remote.network != .wifi {
+						calloutCard(
+							icon: "wifi.exclamationmark",
+							tint: .orange,
+							title: "当前网络为「\(remote.network.rawValue)」",
+							message: "建议开启并连接 Wi-Fi，以确保系统「设置」能及时发现本机配对广播。"
+						)
+					}
+
+					if host.isActive && host.notificationStatus == .denied {
+						calloutCard(
+							icon: "bell.slash.fill",
+							tint: .secondary,
+							title: "通知权限未开启",
+							message: "在系统「设置」中点选「SignOs」后，可切回本页查看并复制 6 位配对码；也可开启通知以直接通过顶部横幅显示。"
+						)
+					}
+
+					if host.isActive {
+						stepsCard
+					}
+				}
+				.padding(.horizontal, 16)
+				.padding(.vertical, 20)
+			}
+			.background(Color(uiColor: .systemGroupedBackground))
+			.navigationTitle("本机免电脑配对")
+			.navigationBarTitleDisplayMode(.inline)
+			.toolbar {
+				ToolbarItem(placement: .cancellationAction) {
+					if case .succeeded = host.phase {
+						EmptyView()
+					} else {
+						Button("取消") {
+							Task {
+								await host.cancel()
+								dismiss()
+							}
+						}
+					}
+				}
+				ToolbarItem(placement: .confirmationAction) {
+					if case .succeeded = host.phase {
+						Button("完成") {
+							dismiss()
+						}
+					}
+				}
+			}
+			.safeAreaInset(edge: .bottom) {
+				bottomActions
+			}
+		}
+		.interactiveDismissDisabled(host.isActive)
+		.task {
+			await host.start()
+		}
+		.onChange(of: scenePhase) { _, phase in
+			if phase == .active {
+				Task { await host.refreshNotificationStatus() }
+			}
+		}
+		.onDisappear {
+			Task { await host.cleanupAfterDismiss() }
+		}
+	}
+
+	@ViewBuilder
+	private var statusCard: some View {
+		VStack(spacing: 14) {
+			switch host.phase {
+			case .idle, .starting:
+				ProgressView()
+					.controlSize(.large)
+					.padding(.top, 6)
+				Text("正在准备本机配对广播…")
+					.font(.headline)
+				Text("正在初始化本地网络服务与后台保活，请稍候。")
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+
+			case .listening(let hostName, _, let advertising):
+				Image(systemName: "iphone.radiowaves.left.and.right")
+					.font(.system(size: 44, weight: .medium))
+					.foregroundStyle(advertising ? Color.accentColor : Color.secondary)
+					.symbolEffect(.variableColor.iterative, isActive: advertising)
+					.padding(.top, 4)
+
+				Text(advertising ? "等待系统发起配对" : "正在开启局域网广播…")
+					.font(.headline)
+
+				Text(
+					advertising
+						? "已广播为「\(hostName)」，后台保活运行中。现在可直接切到系统「设置」完成配对。"
+						: "正在向本地网络注册「\(hostName)」，若系统弹出“本地网络”权限提示请点允许。"
+				)
+				.font(.subheadline)
+				.foregroundStyle(.secondary)
+				.multilineTextAlignment(.center)
+
+			case .handshaking:
+				ProgressView()
+					.controlSize(.large)
+					.padding(.top, 6)
+				Text("已收到设备连接，正在握手…")
+					.font(.headline)
+				Text("请保持系统「设置」页面打开，配对码即将生成。")
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+
+			case .pinReady(let pin):
+				Text("请在系统「设置」中输入配对码")
+					.font(.subheadline.weight(.medium))
+					.foregroundStyle(.secondary)
+
+				Text(RemotePairingOnDevicePolicy.formatPin(pin))
+					.font(.system(size: 40, weight: .bold, design: .rounded))
+					.monospacedDigit()
+					.tracking(2)
+					.foregroundStyle(.primary)
+					.padding(.vertical, 6)
+					.padding(.horizontal, 20)
+					.background(
+						RoundedRectangle(cornerRadius: 14, style: .continuous)
+							.fill(Color(uiColor: .tertiarySystemGroupedBackground))
+					)
+
+				Button {
+					UIPasteboard.general.string = pin
+					UINotificationFeedbackGenerator().notificationOccurred(.success)
+					copiedPin = true
+					Task {
+						try? await Task.sleep(for: .seconds(2))
+						copiedPin = false
+					}
+				} label: {
+					Label(copiedPin ? "已复制配对码" : "复制配对码", systemImage: copiedPin ? "checkmark" : "doc.on.doc")
+						.font(.subheadline.weight(.medium))
+				}
+				.buttonStyle(.bordered)
+				.controlSize(.small)
+
+				Text("配对码已同步通过通知推送，无需来回切换即可在「设置」顶部查看。")
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+
+			case .succeeded(let deviceName, _):
+				Image(systemName: "checkmark.circle.fill")
+					.font(.system(size: 52))
+					.foregroundStyle(.green)
+					.padding(.top, 4)
+
+				Text("本机配对完成")
+					.font(.title3.weight(.semibold))
+
+				Text(
+					deviceName.map { "已将「\($0)」的 Remote Pairing 配对文件安全保存到本机钥匙串。" }
+						?? "已将 Remote Pairing 配对文件安全保存到本机钥匙串。"
+				)
+				.font(.subheadline)
+				.foregroundStyle(.secondary)
+				.multilineTextAlignment(.center)
+
+				if remote.connected {
+					Label("Remote Pairing 隧道已自动连通", systemImage: "bolt.horizontal.circle.fill")
+						.font(.footnote.weight(.medium))
+						.foregroundStyle(.green)
+						.padding(.top, 2)
+				} else {
+					Text("开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮即可建立隧道。")
+						.font(.footnote)
+						.foregroundStyle(.secondary)
+						.multilineTextAlignment(.center)
+				}
+
+			case .failed(let message):
+				Image(systemName: "exclamationmark.triangle.fill")
+					.font(.system(size: 46))
+					.foregroundStyle(.orange)
+					.padding(.top, 4)
+
+				Text("本机配对未完成")
+					.font(.headline)
+
+				Text(message)
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+			}
+		}
+		.frame(maxWidth: .infinity)
+		.padding(20)
+		.background(
+			RoundedRectangle(cornerRadius: 16, style: .continuous)
+				.fill(Color(uiColor: .secondarySystemGroupedBackground))
+		)
+	}
+
+	private var stepsCard: some View {
+		VStack(alignment: .leading, spacing: 14) {
+			Text("操作步骤")
+				.font(.subheadline.weight(.semibold))
+				.foregroundStyle(.secondary)
+
+			stepRow(
+				number: 1,
+				title: "确认 Wi-Fi 与开发者模式已开启",
+				detail: "保持 Wi-Fi 开启，并确保已在「设置 → 隐私与安全性」中开启开发者模式。"
+			)
+			Divider()
+			stepRow(
+				number: 2,
+				title: "在系统「设置」中选择「SignOs」",
+				detail: "切到系统「设置 → 隐私与安全性 → 开发者模式」，在配对列表中轻点「SignOs」。"
+			)
+			Divider()
+			stepRow(
+				number: 3,
+				title: "输入 6 位配对码并等待自动保存",
+				detail: "输入通知横幅（或本页）显示的 6 位数字。验证通过后会自动保存配对文件并提醒返回。"
+			)
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.padding(16)
+		.background(
+			RoundedRectangle(cornerRadius: 16, style: .continuous)
+				.fill(Color(uiColor: .secondarySystemGroupedBackground))
+		)
+	}
+
+	private func stepRow(number: Int, title: String, detail: String) -> some View {
+		let isCurrent = currentStep == number
+		let isCompleted = currentStep > number
+		return HStack(alignment: .top, spacing: 12) {
+			ZStack {
+				Circle()
+					.fill(isCompleted ? Color.green : isCurrent ? Color.accentColor : Color(uiColor: .tertiarySystemFill))
+					.frame(width: 24, height: 24)
+				if isCompleted {
+					Image(systemName: "checkmark")
+						.font(.caption.weight(.bold))
+						.foregroundStyle(.white)
+				} else {
+					Text("\(number)")
+						.font(.caption.weight(.bold))
+						.foregroundStyle(isCurrent ? .white : .secondary)
+				}
+			}
+			.padding(.top, 1)
+
+			VStack(alignment: .leading, spacing: 3) {
+				Text(title)
+					.font(.subheadline.weight(.semibold))
+					.foregroundStyle(isCurrent || isCompleted ? .primary : .secondary)
+				Text(detail)
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+			}
+		}
+	}
+
+	private func calloutCard(icon: String, tint: Color, title: String, message: String) -> some View {
+		HStack(alignment: .top, spacing: 12) {
+			Image(systemName: icon)
+				.font(.title3)
+				.foregroundStyle(tint)
+				.padding(.top, 1)
+			VStack(alignment: .leading, spacing: 3) {
+				Text(title)
+					.font(.subheadline.weight(.semibold))
+				Text(message)
+					.font(.footnote)
+					.foregroundStyle(.secondary)
+			}
+		}
+		.frame(maxWidth: .infinity, alignment: .leading)
+		.padding(14)
+		.background(
+			RoundedRectangle(cornerRadius: 14, style: .continuous)
+				.fill(Color(uiColor: .secondarySystemGroupedBackground))
+		)
+	}
+
+	@ViewBuilder
+	private var bottomActions: some View {
+		VStack(spacing: 10) {
+			switch host.phase {
+			case .idle, .starting:
+				EmptyView()
+
+			case .listening, .handshaking, .pinReady:
+				Button {
+					if let url = URL(string: UIApplication.openSettingsURLString) {
+						UIApplication.shared.open(url)
+					}
+				} label: {
+					Label("前往系统设置", systemImage: "gear")
+						.font(.body.weight(.semibold))
+						.frame(maxWidth: .infinity)
+						.padding(.vertical, 6)
+				}
+				.buttonStyle(.borderedProminent)
+
+			case .succeeded:
+				if remote.connected {
+					Button {
+						dismiss()
+					} label: {
+						Text("完成")
+							.font(.body.weight(.semibold))
+							.frame(maxWidth: .infinity)
+							.padding(.vertical, 6)
+					}
+					.buttonStyle(.borderedProminent)
+				} else {
+					Button {
+						dismiss()
+						onConnectAfterSuccess()
+					} label: {
+						Label("立即一键重连", systemImage: "bolt.horizontal.fill")
+							.font(.body.weight(.semibold))
+							.frame(maxWidth: .infinity)
+							.padding(.vertical, 6)
+					}
+					.buttonStyle(.borderedProminent)
+
+					Button("稍后连接") {
+						dismiss()
+					}
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+				}
+
+			case .failed:
+				Button {
+					Task { await host.start() }
+				} label: {
+					Label("重新开始本机配对", systemImage: "arrow.clockwise")
+						.font(.body.weight(.semibold))
+						.frame(maxWidth: .infinity)
+						.padding(.vertical, 6)
+				}
+				.buttonStyle(.borderedProminent)
+			}
+		}
+		.padding(.horizontal, 16)
+		.padding(.top, 10)
+		.padding(.bottom, 12)
+		.background(.bar)
+	}
+}

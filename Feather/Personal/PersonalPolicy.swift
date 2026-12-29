@@ -78,6 +78,31 @@ enum RemotePairingAutoConnectPolicy {
     }
 }
 
+enum RemotePairingOnDevicePolicy {
+    static let minimumIOSMajorVersion = 27
+    static let bonjourServiceType = "_remotepairing-pairable-host._tcp."
+    static let bonjourDomain = "local."
+    static let defaultHostName = "SignOs"
+
+    static func isSupported(majorVersion: Int) -> Bool {
+        majorVersion >= minimumIOSMajorVersion
+    }
+
+    static func formatPin(_ raw: String) -> String {
+        let digits = raw.filter(\.isNumber)
+        guard digits.count == 6 else { return raw }
+        let idx = digits.index(digits.startIndex, offsetBy: 3)
+        return "\(digits[..<idx]) \(digits[idx...])"
+    }
+
+    static func missingPairDetail(majorVersion: Int) -> String {
+        if isSupported(majorVersion: majorVersion) {
+            return "尚未配对。可直接点击下方「本机免电脑配对」，或导入已有配对文件。"
+        }
+        return "尚未导入配对文件。请先在下方导入 Remote Pairing 配对文件，再开启回环 VPN 连接。"
+    }
+}
+
 enum LockdownImport {
     // Only the system picker's temporary copy belongs to us. Never remove a provider's original.
     static func readPickerCopy(_ url: URL) throws -> Data {
