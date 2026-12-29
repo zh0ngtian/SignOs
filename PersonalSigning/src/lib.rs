@@ -262,6 +262,7 @@ fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, Report> {
     }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
+        .thread_stack_size(8 * 1024 * 1024)
         .enable_all()
         .build()?;
     Ok(RUNTIME.get_or_init(|| rt))
@@ -270,46 +271,54 @@ fn shared_runtime() -> Result<&'static tokio::runtime::Runtime, Report> {
 fn run(q: Value, prompt: Prompt) -> Result<Value, Report> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let rt = shared_runtime()?;
-    let op = field(&q, "op")?;
+    let op = field(&q, "op")?.to_owned();
+    let has_vault = !q["vault"].is_null();
     let vault = Vault(Arc::new(Mutex::new(if q["vault"].is_object() {
         serde_json::from_value(q["vault"].clone())?
     } else {
         HashMap::new()
     })));
-    let seconds = match op {
+    let seconds = match op.as_str() {
         "probe" | "installedApps" | "validateRemotePair" | "rpProbe" | "rpDisconnect" => 10,
         "rpConnect" => 25,
         "install" | "rpInstall" => 1200,
         "login" => 240,
         _ => 90,
     };
-    let res = rt.block_on(async {
-        tokio::time::timeout(Duration::from_secs(seconds), async {
-            match op {
-                "login"
-                | "quota"
-                | "prepare"
-                | "renew"
-                | "listDevelopmentCertificates"
-                | "revokeDevelopmentCertificate" => account(&q, vault.clone(), prompt).await,
-                "validatePair" | "probe" | "installedApps" | "inspect" | "install" | "refresh" => {
-                    device::perform(&q).await
+    let task_vault = vault.clone();
+    // Run the async state machine on the 8 MiB Tokio worker stack instead of the caller's 512 KiB GCD stack.
+    let res = rt.block_on(async move {
+        let handle = rt.spawn(async move {
+            tokio::time::timeout(Duration::from_secs(seconds), async move {
+                match op.as_str() {
+                    "login"
+                    | "quota"
+                    | "prepare"
+                    | "renew"
+                    | "listDevelopmentCertificates"
+                    | "revokeDevelopmentCertificate" => {
+                        Box::pin(account(&q, task_vault, prompt)).await
+                    }
+                    "validatePair" | "probe" | "installedApps" | "inspect" | "install"
+                    | "refresh" => Box::pin(device::perform(&q)).await,
+                    "validateRemotePair" | "rpConnect" | "rpProbe" | "rpDisconnect"
+                    | "rpInstall" => Box::pin(remote_pairing::perform(&q)).await,
+                    _ => bail!(Message("不支持的操作")),
                 }
-                "validateRemotePair" | "rpConnect" | "rpProbe" | "rpDisconnect" | "rpInstall" => {
-                    remote_pairing::perform(&q).await
-                }
-                _ => bail!(Message("不支持的操作")),
-            }
-        })
-        .await
-    });
+            })
+            .await
+        });
+        handle
+            .await
+            .map_err(|_| report!(Message("签名服务任务异常中断")))
+    })?;
     let mut out = match res {
         Ok(Ok(v)) => v,
         // Report only our own messages and numeric developer codes. Remote text may contain credentials.
         Ok(Err(e)) => json!({"error": public_error(&e)}),
         Err(_) => json!({"error":"请求超时，请检查连接并核对设备状态"}),
     };
-    if !q["vault"].is_null() {
+    if has_vault {
         out["vault"] = json!(*vault.0.lock().unwrap())
     }
     Ok(out)

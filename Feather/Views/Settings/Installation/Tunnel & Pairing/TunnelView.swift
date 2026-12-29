@@ -13,7 +13,6 @@ struct TunnelView: View {
 	@State private var showingImportResult = false
 	@State private var isRemovingPair = false
 	@State private var isLocalDevVpnAvailable = false
-	@State private var shareURL: URL?
 	@State private var info = ""
 	@State private var working = false
 
@@ -72,11 +71,30 @@ struct TunnelView: View {
 					isImportingPairing = true
 				}
 				.disabled(remote.busy || working)
+				.sheet(isPresented: $isImportingPairing) {
+					FileImporterRepresentableView(allowedContentTypes: [.data], asCopy: true) { urls in
+						isImportingPairing = false
+						if let url = urls.first {
+							importPickedPair(url)
+						}
+					}
+					.ignoresSafeArea()
+				}
+				.alert("Remote Pairing 配对文件", isPresented: $showingImportResult) {
+					Button("好", role: .cancel) {}
+				} message: {
+					Text(info)
+				}
 				if remote.hasImportedPair {
 					Button("移除 Remote Pairing 配对文件", systemImage: "trash", role: .destructive) {
 						isRemovingPair = true
 					}
 					.disabled(remote.busy || working)
+					.confirmationDialog("移除后需要重新导入 Remote Pairing 配对文件才能使用此方式安装。", isPresented: $isRemovingPair, titleVisibility: .visible) {
+						Button("移除配对文件", role: .destructive) {
+							run { try await remote.removePair() }
+						}
+					}
 				}
 				if !info.isEmpty {
 					Text(info)
@@ -90,9 +108,12 @@ struct TunnelView: View {
 			}
 
 			Section {
-				if let url = shareURL {
-					ShareLink(item: url) {
-						Label("获取 \(HotspotLink.name)", systemImage: "square.and.arrow.up")
+				Button("获取 \(HotspotLink.name)", systemImage: "square.and.arrow.up") {
+					do {
+						let url = try HotspotLink.shareableShortcutURL()
+						UIActivityViewController.show(activityItems: [url])
+					} catch {
+						info = error.localizedDescription
 					}
 				}
 				if isLocalDevVpnAvailable {
@@ -118,32 +139,6 @@ struct TunnelView: View {
 							.foregroundStyle(.secondary)
 					}
 				}
-			}
-		}
-		.sheet(isPresented: $isImportingPairing) {
-			FileImporterRepresentableView(allowedContentTypes: [.data], asCopy: true) { urls in
-				isImportingPairing = false
-				if let url = urls.first {
-					importPickedPair(url)
-				}
-			}
-			.ignoresSafeArea()
-		}
-		.alert("Remote Pairing 配对文件", isPresented: $showingImportResult) {
-			Button("好", role: .cancel) {}
-		} message: {
-			Text(info)
-		}
-		.confirmationDialog("移除后需要重新导入 Remote Pairing 配对文件才能使用此方式安装。", isPresented: $isRemovingPair, titleVisibility: .visible) {
-			Button("移除配对文件", role: .destructive) {
-				run { try await remote.removePair() }
-			}
-		}
-		.task {
-			do {
-				shareURL = try HotspotLink.shareableShortcutURL()
-			} catch {
-				info = error.localizedDescription
 			}
 		}
 		.onAppear {

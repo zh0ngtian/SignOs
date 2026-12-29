@@ -303,15 +303,17 @@ struct DirectSettings: View {
     @State private var running = false
     @State private var info = ""
     @State private var restart = false
-    @State private var shareURL: URL?
     @State private var remove = false
 
     var body: some View {
         Section {
             Toggle("蜂窝网络下调用连接助手开启热点", isOn: $assist)
             Toggle("结束后提醒关闭热点", isOn: $reminder)
-            if let url = shareURL {
-                ShareLink(item: url) { Text("获取 \(HotspotLink.name)") }
+            Button("获取 \(HotspotLink.name)") {
+                do {
+                    let url = try HotspotLink.shareableShortcutURL()
+                    UIActivityViewController.show(activityItems: [url])
+                } catch { info = error.localizedDescription }
             }
             Button("测试开启热点") {
                 run {
@@ -329,12 +331,6 @@ struct DirectSettings: View {
         .disabled(running)
         .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {
             Button("重启", role: .destructive) { run { try await direct.shortcut(.restart) } }
-        }
-        .task {
-            // Keep the packaged path ASCII for IPA tools and share the exact name used for callbacks.
-            do {
-                shareURL = try HotspotLink.shareableShortcutURL()
-            } catch { info = error.localizedDescription }
         }
         Section {
             LockdownPairingGuide()
