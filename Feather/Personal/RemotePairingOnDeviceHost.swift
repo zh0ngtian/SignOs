@@ -15,8 +15,8 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
     }
 
     private static let keepAliveReason = "onDevicePairing"
-    private static let pinNotificationID = "signos.remotepairing.pin"
-    private static let statusNotificationID = "signos.remotepairing.status"
+    private static let pinNotificationPrefix = "signos.remotepairing.pin."
+    private static let statusNotificationPrefix = "signos.remotepairing.status."
 
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var retryHint: String?
@@ -40,6 +40,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
     private var isAdvertising = false
     private var lastHandledPinGeneration = 0
     private var lastHandledErrorGeneration = 0
+    private var deliveredPinNotificationIDs: [String] = []
 
     func refreshNotificationStatus() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -190,10 +191,11 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
                 if let message = reply.lastError, !message.isEmpty {
                     retryHint = message
                     if UIApplication.shared.applicationState != .active {
+                        let title = message.contains("配对码") ? "配对码校验未通过" : "本机配对未完成"
                         postLocalNotification(
-                            id: Self.statusNotificationID,
-                            title: "配对码校验未通过",
-                            body: "请在系统「设置」中重新选择「\(currentHostName)」获取新配对码。"
+                            id: Self.statusNotificationPrefix + UUID().uuidString,
+                            title: title,
+                            body: message
                         )
                     }
                 }
@@ -210,9 +212,12 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
                 let gen = reply.pinGeneration ?? (lastHandledPinGeneration + 1)
                 if gen > lastHandledPinGeneration {
                     lastHandledPinGeneration = gen
+                    clearPinNotification()
                     let formatted = RemotePairingOnDevicePolicy.formatPin(pin)
+                    let pinNotifID = Self.pinNotificationPrefix + UUID().uuidString
+                    deliveredPinNotificationIDs.append(pinNotifID)
                     postLocalNotification(
-                        id: Self.pinNotificationID,
+                        id: pinNotifID,
                         title: "SignOs 配对码：\(formatted)",
                         body: "请在系统「设置」中输入 \(pin) 完成本机配对。"
                     )
@@ -240,7 +245,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 } else {
                     postLocalNotification(
-                        id: Self.statusNotificationID,
+                        id: Self.statusNotificationPrefix + UUID().uuidString,
                         title: "SignOs 本机配对成功",
                         body: "已保存设备配对文件，轻点返回 SignOs 即可使用。"
                     )
@@ -280,16 +285,19 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
         content.body = body
         content.sound = .default
         if #available(iOS 15.0, *) {
-            content.interruptionLevel = .timeSensitive
+            content.interruptionLevel = .active
         }
         let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 
     private func clearPinNotification() {
+        let ids = deliveredPinNotificationIDs
+        deliveredPinNotificationIDs.removeAll()
+        guard !ids.isEmpty else { return }
         let center = UNUserNotificationCenter.current()
-        center.removeDeliveredNotifications(withIdentifiers: [Self.pinNotificationID])
-        center.removePendingNotificationRequests(withIdentifiers: [Self.pinNotificationID])
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+        center.removePendingNotificationRequests(withIdentifiers: ids)
     }
 }
 

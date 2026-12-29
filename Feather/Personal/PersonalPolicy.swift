@@ -83,6 +83,14 @@ enum RemotePairingOnDevicePolicy {
     static let bonjourServiceType = "_remotepairing-pairable-host._tcp."
     static let bonjourDomain = "local."
     static let defaultHostName = "SignOs"
+    // iOS 18+ marks `settings-navigation://` and `prefs:` private for third-party apps;
+    // `App-Prefs:` opens the Settings root (instead of this app's own settings page) and
+    // honors subpaths on versions that allow it.
+    static let settingsLaunchURLs = [
+        "App-Prefs:Privacy&path=DEVELOPER_MODE",
+        "App-Prefs:root=Privacy",
+        "App-Prefs:",
+    ]
 
     static func isSupported(majorVersion: Int) -> Bool {
         majorVersion >= minimumIOSMajorVersion

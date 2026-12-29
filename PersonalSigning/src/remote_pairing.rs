@@ -44,6 +44,7 @@ const PAIR_HOST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
 struct PairHostSnapshot {
     active: bool,
     session_id: String,
+    attempt_id: u64,
     phase: &'static str,
     port: u16,
     service_identifier: String,
@@ -211,6 +212,92 @@ fn map_pair_host_attempt_error(err: &idevice::IdeviceError) -> &'static str {
     }
 }
 
+struct AbortOnDrop(JoinHandle<Result<(), ()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn spawn_pair_host_attempt(
+    attempt_id: u64,
+    stream: TcpStream,
+    mut attempt_pairing: RpPairingFile,
+    host_info: PairableHostInfo,
+    task_snapshot: Arc<StdMutex<PairHostSnapshot>>,
+) -> AbortOnDrop {
+    {
+        let mut state = task_snapshot.lock().unwrap();
+        state.attempt_id = attempt_id;
+        state.phase = "handshaking";
+        state.pin = None;
+        state.last_error = None;
+    }
+
+    AbortOnDrop(tokio::spawn(async move {
+        let mut host = PairableHost::new(RpPairingSocket::new_device(stream), host_info);
+        let pin_snapshot = Arc::clone(&task_snapshot);
+        let outcome = timeout(
+            PAIR_HOST_ATTEMPT_TIMEOUT,
+            host.accept(&mut attempt_pairing, move |pin| async move {
+                let mut state = pin_snapshot.lock().unwrap();
+                if state.attempt_id != attempt_id {
+                    return;
+                }
+                state.phase = "pin_ready";
+                state.pin = Some(pin);
+                state.pin_generation += 1;
+                state.last_error = None;
+            }),
+        )
+        .await;
+
+        match outcome {
+            Ok(Ok(peer)) => {
+                // Give iOS a brief window to finish reading M6 before dropping the TCP stream.
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                let encoded = BASE64_STANDARD.encode(attempt_pairing.to_bytes());
+                let mut state = task_snapshot.lock().unwrap();
+                if state.attempt_id != attempt_id {
+                    return Err(());
+                }
+                state.active = false;
+                state.phase = "succeeded";
+                state.pin = None;
+                state.last_error = None;
+                state.peer_name = Some(peer.name);
+                state.peer_model = Some(peer.model);
+                state.peer_udid = Some(peer.remotepairing_udid);
+                state.pair_base64 = Some(encoded);
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                let mut state = task_snapshot.lock().unwrap();
+                if state.attempt_id == attempt_id {
+                    state.phase = "listening";
+                    state.pin = None;
+                    state.last_error = Some(map_pair_host_attempt_error(&err).into());
+                    state.error_generation += 1;
+                }
+                Err(())
+            }
+            Err(_) => {
+                let mut state = task_snapshot.lock().unwrap();
+                if state.attempt_id == attempt_id {
+                    state.phase = "listening";
+                    state.pin = None;
+                    state.last_error = Some(
+                        "输入配对码超时，请在系统「设置」中重新选择「SignOs」重试。".into(),
+                    );
+                    state.error_generation += 1;
+                }
+                Err(())
+            }
+        }
+    }))
+}
+
 async fn pair_host_start(q: &Value) -> Result<Value, Report> {
     let host_name = q["name"]
         .as_str()
@@ -243,6 +330,7 @@ async fn pair_host_start(q: &Value) -> Result<Value, Report> {
     let snapshot = Arc::new(StdMutex::new(PairHostSnapshot {
         active: true,
         session_id: session_id.clone(),
+        attempt_id: 0,
         phase: "listening",
         port,
         service_identifier: service_identifier.clone(),
@@ -261,82 +349,100 @@ async fn pair_host_start(q: &Value) -> Result<Value, Report> {
     let task_snapshot = Arc::clone(&snapshot);
 
     let task = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + PAIR_HOST_IDLE_TIMEOUT;
+        let mut deadline = tokio::time::Instant::now() + PAIR_HOST_IDLE_TIMEOUT;
+        let mut attempt_seq: u64 = 0;
+        let mut active_attempt: Option<(u64, AbortOnDrop)> = None;
+
         loop {
-            let accept_result = tokio::time::timeout_at(deadline, listener.accept()).await;
-            let (stream, _) = match accept_result {
-                Ok(Ok(conn)) => conn,
-                Ok(Err(_)) => {
-                    let mut state = task_snapshot.lock().unwrap();
-                    state.active = false;
-                    state.phase = "failed";
-                    state.pin = None;
-                    state.last_error = Some("本机配对监听意外中断，请重试。".into());
-                    state.error_generation += 1;
-                    break;
+            if let Some((current_id, ref mut handle)) = active_attempt {
+                tokio::select! {
+                    biased;
+                    accept_res = tokio::time::timeout_at(deadline, listener.accept()) => {
+                        match accept_res {
+                            Ok(Ok((stream, _))) => {
+                                // A new device connection arrived (e.g. user retried in Settings while
+                                // the previous TCP socket stayed open). Dropping active_attempt aborts
+                                // the stale attempt immediately so the retry gets a fresh M2 PIN.
+                                drop(active_attempt.take());
+                                deadline = tokio::time::Instant::now() + PAIR_HOST_IDLE_TIMEOUT;
+                                attempt_seq += 1;
+                                let this_id = attempt_seq;
+                                active_attempt = Some((
+                                    this_id,
+                                    spawn_pair_host_attempt(
+                                        this_id,
+                                        stream,
+                                        base_pairing.clone(),
+                                        host_info.clone(),
+                                        Arc::clone(&task_snapshot),
+                                    ),
+                                ));
+                            }
+                            Ok(Err(_)) => {
+                                drop(active_attempt.take());
+                                let mut state = task_snapshot.lock().unwrap();
+                                state.active = false;
+                                state.phase = "failed";
+                                state.pin = None;
+                                state.last_error = Some("本机配对监听意外中断，请重试。".into());
+                                state.error_generation += 1;
+                                break;
+                            }
+                            Err(_) => {
+                                drop(active_attempt.take());
+                                let mut state = task_snapshot.lock().unwrap();
+                                state.active = false;
+                                state.phase = "timeout";
+                                state.pin = None;
+                                state.last_error = Some("等待本机配对超时，请重新开始本机配对。".into());
+                                state.error_generation += 1;
+                                break;
+                            }
+                        }
+                    }
+                    attempt_done = &mut handle.0 => {
+                        let _ = current_id;
+                        active_attempt = None;
+                        if matches!(attempt_done, Ok(Ok(()))) {
+                            break;
+                        }
+                    }
                 }
-                Err(_) => {
-                    let mut state = task_snapshot.lock().unwrap();
-                    state.active = false;
-                    state.phase = "timeout";
-                    state.pin = None;
-                    state.last_error = Some("等待本机配对超时，请重新开始本机配对。".into());
-                    state.error_generation += 1;
-                    break;
-                }
-            };
-
-            {
-                let mut state = task_snapshot.lock().unwrap();
-                state.phase = "handshaking";
-                state.pin = None;
-                state.last_error = None;
-            }
-
-            let mut attempt_pairing = base_pairing.clone();
-            let mut host = PairableHost::new(RpPairingSocket::new_device(stream), host_info.clone());
-            let pin_snapshot = Arc::clone(&task_snapshot);
-            let outcome = timeout(
-                PAIR_HOST_ATTEMPT_TIMEOUT,
-                host.accept(&mut attempt_pairing, move |pin| async move {
-                    let mut state = pin_snapshot.lock().unwrap();
-                    state.phase = "pin_ready";
-                    state.pin = Some(pin);
-                    state.pin_generation += 1;
-                    state.last_error = None;
-                }),
-            )
-            .await;
-
-            match outcome {
-                Ok(Ok(peer)) => {
-                    let encoded = BASE64_STANDARD.encode(attempt_pairing.to_bytes());
-                    let mut state = task_snapshot.lock().unwrap();
-                    state.active = false;
-                    state.phase = "succeeded";
-                    state.pin = None;
-                    state.last_error = None;
-                    state.peer_name = Some(peer.name);
-                    state.peer_model = Some(peer.model);
-                    state.peer_udid = Some(peer.remotepairing_udid);
-                    state.pair_base64 = Some(encoded);
-                    break;
-                }
-                Ok(Err(err)) => {
-                    let mut state = task_snapshot.lock().unwrap();
-                    state.phase = "listening";
-                    state.pin = None;
-                    state.last_error = Some(map_pair_host_attempt_error(&err).into());
-                    state.error_generation += 1;
-                }
-                Err(_) => {
-                    let mut state = task_snapshot.lock().unwrap();
-                    state.phase = "listening";
-                    state.pin = None;
-                    state.last_error = Some(
-                        "输入配对码超时，请在系统「设置」中重新选择「SignOs」重试。".into(),
-                    );
-                    state.error_generation += 1;
+            } else {
+                match tokio::time::timeout_at(deadline, listener.accept()).await {
+                    Ok(Ok((stream, _))) => {
+                        deadline = tokio::time::Instant::now() + PAIR_HOST_IDLE_TIMEOUT;
+                        attempt_seq += 1;
+                        let this_id = attempt_seq;
+                        active_attempt = Some((
+                            this_id,
+                            spawn_pair_host_attempt(
+                                this_id,
+                                stream,
+                                base_pairing.clone(),
+                                host_info.clone(),
+                                Arc::clone(&task_snapshot),
+                            ),
+                        ));
+                    }
+                    Ok(Err(_)) => {
+                        let mut state = task_snapshot.lock().unwrap();
+                        state.active = false;
+                        state.phase = "failed";
+                        state.pin = None;
+                        state.last_error = Some("本机配对监听意外中断，请重试。".into());
+                        state.error_generation += 1;
+                        break;
+                    }
+                    Err(_) => {
+                        let mut state = task_snapshot.lock().unwrap();
+                        state.active = false;
+                        state.phase = "timeout";
+                        state.pin = None;
+                        state.last_error = Some("等待本机配对超时，请重新开始本机配对。".into());
+                        state.error_generation += 1;
+                        break;
+                    }
                 }
             }
         }
@@ -974,6 +1080,130 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             assert!(saw_retry_state, "host did not return to listening after wrong PIN");
+
+            // Preemption test: keep connection #2 open and hanging at pin_ready (simulating a
+            // half-open iOS socket after cancellation/failure), then open connection #3 immediately.
+            // The host must preempt connection #2 and emit a brand-new PIN (pinGeneration >= 3).
+            let hanging_stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            let mut hanging_sock = RpPairingSocket::new(hanging_stream);
+            hanging_sock
+                .send_plain(
+                    plist::to_value(&json!({
+                        "request": {
+                            "_0": {
+                                "handshake": {
+                                    "_0": {
+                                        "hostOptions": { "attemptPairVerify": false },
+                                        "wireProtocolVersion": 26
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    0,
+                )
+                .await
+                .unwrap();
+            let _ = hanging_sock.recv_plain().await.unwrap();
+            // Send M1 (Method=0x00, State=0x01) and keep socket open without sending M3.
+            let m1_b64 = BASE64_STANDARD.encode([0x00u8, 0x01, 0x00, 0x06, 0x01, 0x01]);
+            hanging_sock
+                .send_plain(
+                    plist::to_value(&json!({
+                        "event": {
+                            "_0": {
+                                "pairingData": {
+                                    "_0": {
+                                        "data": m1_b64,
+                                        "kind": "setupManualPairing",
+                                        "startNewSession": true
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    1,
+                )
+                .await
+                .unwrap();
+            let _ = hanging_sock.recv_plain().await.unwrap();
+
+            let mut gen_after_hanging = 0u64;
+            for _ in 0..50 {
+                let st = pair_host_status().await.unwrap();
+                if st["phase"] == json!("pin_ready") && st["pinGeneration"].as_u64().unwrap_or(0) >= 2 {
+                    gen_after_hanging = st["pinGeneration"].as_u64().unwrap();
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(gen_after_hanging >= 2, "hanging connection did not reach pin_ready");
+
+            // While `hanging_sock` is STILL open, open a retry connection #3 and verify immediate preemption!
+            let retry_stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .unwrap();
+            let mut retry_sock = RpPairingSocket::new(retry_stream);
+            retry_sock
+                .send_plain(
+                    plist::to_value(&json!({
+                        "request": {
+                            "_0": {
+                                "handshake": {
+                                    "_0": {
+                                        "hostOptions": { "attemptPairVerify": false },
+                                        "wireProtocolVersion": 26
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    0,
+                )
+                .await
+                .unwrap();
+            let _ = retry_sock.recv_plain().await.unwrap();
+            retry_sock
+                .send_plain(
+                    plist::to_value(&json!({
+                        "event": {
+                            "_0": {
+                                "pairingData": {
+                                    "_0": {
+                                        "data": m1_b64,
+                                        "kind": "setupManualPairing",
+                                        "startNewSession": true
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    1,
+                )
+                .await
+                .unwrap();
+            let _ = retry_sock.recv_plain().await.unwrap();
+
+            let mut saw_preempted_pin = false;
+            for _ in 0..50 {
+                let st = pair_host_status().await.unwrap();
+                if st["phase"] == json!("pin_ready")
+                    && st["pinGeneration"].as_u64().unwrap_or(0) > gen_after_hanging
+                {
+                    saw_preempted_pin = true;
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(saw_preempted_pin, "retry connection did not preempt hanging connection");
+            drop(retry_sock);
+            drop(hanging_sock);
 
             // Dual-stack check: if IPv6 loopback is reachable on this host, verify the same port accepts IPv6 too.
             if let Ok(v6_stream) = TcpStream::connect((std::net::Ipv6Addr::LOCALHOST, port)).await {

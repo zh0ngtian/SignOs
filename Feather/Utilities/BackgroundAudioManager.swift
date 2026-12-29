@@ -16,7 +16,20 @@ class BackgroundAudioManager {
 	private var _activeReasons: Set<String> = []
 	private var _silenceNode: AVAudioSourceNode?
 
-	private init() {}
+	private init() {
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(handleAudioInterruption(_:)),
+			name: AVAudioSession.interruptionNotification,
+			object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(handleMediaServicesReset),
+			name: AVAudioSession.mediaServicesWereResetNotification,
+			object: nil
+		)
+	}
 
 	func start(reason: String = "default") {
 		_lock.lock()
@@ -24,6 +37,21 @@ class BackgroundAudioManager {
 		let wasEmpty = _activeReasons.isEmpty
 		_activeReasons.insert(reason)
 		guard wasEmpty || !_engine.isRunning else { return }
+		startEngineLocked()
+	}
+
+	func stop(reason: String = "default") {
+		_lock.lock()
+		defer { _lock.unlock() }
+		_activeReasons.remove(reason)
+		guard _activeReasons.isEmpty else { return }
+		if _engine.isRunning {
+			_engine.stop()
+		}
+		try? AVAudioSession.sharedInstance().setActive(false)
+	}
+
+	private func startEngineLocked() {
 		do {
 			let session = AVAudioSession.sharedInstance()
 			try session.setCategory(.playback, options: [.mixWithOthers])
@@ -48,15 +76,25 @@ class BackgroundAudioManager {
 		}
 	}
 
-	func stop(reason: String = "default") {
+	@objc private func handleAudioInterruption(_ notification: Notification) {
+		guard
+			let info = notification.userInfo,
+			let rawType = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+			let type = AVAudioSession.InterruptionType(rawValue: rawType),
+			type == .ended
+		else { return }
 		_lock.lock()
 		defer { _lock.unlock() }
-		_activeReasons.remove(reason)
-		guard _activeReasons.isEmpty else { return }
-		if _engine.isRunning {
-			_engine.stop()
-		}
-		try? AVAudioSession.sharedInstance().setActive(false)
+		guard !_activeReasons.isEmpty else { return }
+		startEngineLocked()
+	}
+
+	@objc private func handleMediaServicesReset() {
+		_lock.lock()
+		defer { _lock.unlock() }
+		_silenceNode = nil
+		guard !_activeReasons.isEmpty else { return }
+		startEngineLocked()
 	}
 }
 

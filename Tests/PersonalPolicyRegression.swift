@@ -209,6 +209,8 @@ import Foundation
         precondition(RemotePairingOnDevicePolicy.missingPairDetail(majorVersion: 26).contains("导入 Remote Pairing 配对文件"))
         precondition(RemotePairingOnDevicePolicy.bonjourServiceType == "_remotepairing-pairable-host._tcp.")
         precondition(RemotePairingOnDevicePolicy.bonjourDomain == "local.")
+        precondition(RemotePairingOnDevicePolicy.settingsLaunchURLs.first == "App-Prefs:Privacy&path=DEVELOPER_MODE")
+        precondition(RemotePairingOnDevicePolicy.settingsLaunchURLs.contains("App-Prefs:"))
 
         print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection, auto-connect policy, on-device pairing policy")
     }

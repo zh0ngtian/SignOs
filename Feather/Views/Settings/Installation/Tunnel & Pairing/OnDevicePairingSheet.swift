@@ -55,12 +55,21 @@ struct OnDevicePairingSheet: View {
 					}
 
 					if host.isActive && host.notificationStatus == .denied {
-						calloutCard(
-							icon: "bell.slash.fill",
-							tint: .secondary,
-							title: "通知权限未开启",
-							message: "在系统「设置」中点选「SignOs」后，可切回本页查看并复制 6 位配对码；也可开启通知以直接通过顶部横幅显示。"
-						)
+						VStack(alignment: .leading, spacing: 10) {
+							calloutCard(
+								icon: "bell.slash.fill",
+								tint: .secondary,
+								title: "通知权限未开启",
+								message: "在系统「设置」中点选「SignOs」后，可切回本页查看并复制 6 位配对码；也可开启通知以直接通过顶部横幅显示。"
+							)
+							Button("前往开启 SignOs 通知") {
+								if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+									UIApplication.shared.open(url)
+								}
+							}
+							.font(.footnote.weight(.medium))
+							.padding(.horizontal, 4)
+						}
 					}
 
 					if host.isActive {
@@ -340,16 +349,19 @@ struct OnDevicePairingSheet: View {
 
 			case .listening, .handshaking, .pinReady:
 				Button {
-					if let url = URL(string: UIApplication.openSettingsURLString) {
-						UIApplication.shared.open(url)
-					}
+					Task { await openSystemSettingsForPairing() }
 				} label: {
-					Label("前往系统设置", systemImage: "gear")
+					Label("打开系统「设置」", systemImage: "gear")
 						.font(.body.weight(.semibold))
 						.frame(maxWidth: .infinity)
 						.padding(.vertical, 6)
 				}
 				.buttonStyle(.borderedProminent)
+
+				Text("进入「设置 → 隐私与安全性 → 开发者模式」选择「SignOs」")
+					.font(.caption)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
 
 			case .succeeded:
 				if remote.connected {
@@ -397,5 +409,17 @@ struct OnDevicePairingSheet: View {
 		.padding(.top, 10)
 		.padding(.bottom, 12)
 		.background(.bar)
+	}
+
+	private func openSystemSettingsForPairing() async {
+		for raw in RemotePairingOnDevicePolicy.settingsLaunchURLs {
+			guard let url = URL(string: raw) else { continue }
+			if await UIApplication.shared.open(url) {
+				return
+			}
+		}
+		if let fallback = URL(string: UIApplication.openSettingsURLString) {
+			_ = await UIApplication.shared.open(fallback)
+		}
 	}
 }
