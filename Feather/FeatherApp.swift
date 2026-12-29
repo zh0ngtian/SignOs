@@ -55,7 +55,7 @@ struct FeatherApp: App {
 				await storage.migrateOfficialCloudSource()
 				AppOperations.preserveSigningIdentities()
 				if !_biometricLock {
-					await remote.connectSilentlyOnWiFiIfNeeded()
+					await remote.autoConnectIfNeeded()
 				}
 			}
 			.onAppear {
@@ -69,7 +69,7 @@ struct FeatherApp: App {
 				autoUpdateManager.start()
                 if !_biometricLock {
                     Task { await personal.checkAutomatically() }
-                    Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                    Task { await RemotePairingInstallation.shared.autoConnectIfNeeded() }
                 }
 
 				if _biometricLock {
@@ -93,7 +93,12 @@ struct FeatherApp: App {
                 direct.locked = value
                 RemotePairingInstallation.shared.locked = value
                 if !value {
-                    Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                    Task { await RemotePairingInstallation.shared.autoConnectIfNeeded() }
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                if DirectInstallation.shared.waiting == nil && RemotePairingInstallation.shared.waiting == nil && !_isLocked {
+                    Task { await RemotePairingInstallation.shared.autoConnectIfNeeded() }
                 }
             }
             .onChange(of: scenePhase) { _, phase in
@@ -103,10 +108,11 @@ struct FeatherApp: App {
                         autoUpdateManager.tick()
                         Task { await PersonalSigning.shared.checkAutomatically() }
                         if !_isLocked {
-                            Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                            Task { await RemotePairingInstallation.shared.autoConnectIfNeeded() }
                         }
                     }
 				case .background:
+					RemotePairingInstallation.shared.handleDidEnterBackground()
 					#if !targetEnvironment(macCatalyst)
 					autoUpdateManager.scheduleBackgroundRefresh()
 					#endif

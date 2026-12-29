@@ -146,6 +146,57 @@ import Foundation
         precondition(PersonalTransportPolicy.hasPairing(installationMethod: 0, hasRemotePair: false, hasLockdownPair: true))
         precondition(!PersonalTransportPolicy.hasPairing(installationMethod: 0, hasRemotePair: false, hasLockdownPair: false))
 
-        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection")
+        // Remote Pairing auto-connect policy (Wi-Fi silent + cellular shortcut unless on active call).
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: true, isLocked: false, isOnActiveCall: false, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: false
+            ) == .cellularShortcut
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: true, isLocked: false, isOnActiveCall: true, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: false
+            ) == .none
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: false, isLocked: false, isOnActiveCall: false, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: false
+            ) == .none
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 0, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: true, isLocked: false, isOnActiveCall: false, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: false
+            ) == .none
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: false, isWiFiOrOffline: true,
+                isAppActive: true, isLocked: false, isOnActiveCall: true, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: false
+            ) == .silentDirect
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: true, isLocked: false, isOnActiveCall: false, isBusyOrInstalling: false,
+                manuallyDisconnected: false, inCooldown: true
+            ) == .none
+        )
+        precondition(
+            RemotePairingAutoConnectPolicy.action(
+                installationMethod: 1, hasImportedPair: true, isCellular: true, isWiFiOrOffline: false,
+                isAppActive: true, isLocked: false, isOnActiveCall: false, isBusyOrInstalling: false,
+                manuallyDisconnected: true, inCooldown: false
+            ) == .none
+        )
+
+        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection, auto-connect policy")
     }
 }

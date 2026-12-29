@@ -1,3 +1,4 @@
+import CallKit
 import Network
 import UIKit
 
@@ -29,11 +30,18 @@ final class RemotePairingInstallation: ObservableObject {
 
     private var callback: HotspotLink.Callback?
     private let monitor = NWPathMonitor()
+    private let callObserver = CXCallObserver()
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var silentConnecting = false
+    private var manuallyDisconnected = false
     private var lastSilentAttempt: Date?
+    private var lastCellularAutoAttempt: Date?
     private var scheme: String {
         Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
+    }
+
+    var isOnActiveCall: Bool {
+        callObserver.calls.contains { !$0.hasEnded }
     }
 
     private init() {
@@ -82,9 +90,17 @@ final class RemotePairingInstallation: ObservableObject {
         if kind == .wifi || kind == .offline {
             lastSilentAttempt = nil
             if UIApplication.shared.applicationState != .background, !connected, hasImportedPair, !busy, !installing, !locked {
-                Task { await self.connectSilentlyOnWiFiIfNeeded() }
+                Task { await self.autoConnectIfNeeded(allowCellular: false) }
+            }
+        } else if kind == .cellular {
+            if UIApplication.shared.applicationState == .active, !connected, hasImportedPair, !busy, !installing, !locked {
+                Task { await self.autoConnectIfNeeded(allowCellular: true) }
             }
         }
+    }
+
+    func handleDidEnterBackground() {
+        manuallyDisconnected = false
     }
 
     private func record(_ message: String) {
@@ -122,14 +138,16 @@ final class RemotePairingInstallation: ObservableObject {
         _ = try await PersonalBridge.request("validateRemotePair", ["pair": bytes.base64EncodedString()])
         try PersonalKeychain.write(bytes, "remote_pairing")
         hasImportedPair = true
+        manuallyDisconnected = false
         lastSilentAttempt = nil
+        lastCellularAutoAttempt = nil
         connected = false
         serviceCount = nil
         udid = nil
         status = "已导入配对文件"
         detail = "请确认已开启回环 VPN 后点击一键重连。"
         if network == .wifi {
-            Task { await self.connectSilentlyOnWiFiIfNeeded() }
+            Task { await self.autoConnectIfNeeded(allowCellular: false) }
         }
     }
 
@@ -140,6 +158,7 @@ final class RemotePairingInstallation: ObservableObject {
     }
 
     func disconnect(reason: String = "已手动断开。") async {
+        manuallyDisconnected = true
         _ = try? await PersonalBridge.request("rpDisconnect", [:])
         connected = false
         serviceCount = nil
@@ -172,50 +191,98 @@ final class RemotePairingInstallation: ObservableObject {
     }
 
     @discardableResult
-    func connectSilentlyOnWiFiIfNeeded() async -> Bool {
-        let canAutoConnect = network == .wifi || network == .offline || (network == .checking && Self.hasActiveWiFiInterface())
-        guard hasImportedPair, canAutoConnect, !busy, !installing, !locked, !silentConnecting else {
-            return connected
-        }
+    func autoConnectIfNeeded(allowCellular: Bool = true) async -> Bool {
         if connected {
             if await probe() { return true }
         }
-        if let lastSilentAttempt, Date().timeIntervalSince(lastSilentAttempt) < 15 {
-            return false
-        }
-        guard let pairBase64 = try? Self.pair().base64EncodedString() else { return false }
-        silentConnecting = true
-        lastSilentAttempt = Date()
-        defer { silentConnecting = false }
-        do {
-            let reply = try await PersonalBridge.request("rpConnect", ["pair": pairBase64])
-            guard reply.connected == true else { return false }
-            connected = true
-            serviceCount = reply.services
-            if let value = reply.udid, !value.isEmpty { udid = value }
-            status = "已连接"
-            if let count = reply.services {
-                detail = "RSD · \(count) 项服务（自动连接）"
-                record("启动/Wi-Fi 自动连接成功，RSD · \(count) 项服务")
-            } else {
-                detail = "自动连接成功"
-                record("启动/Wi-Fi 自动连接成功")
+
+        let method = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
+        let isWiFiOrOffline = network == .wifi || network == .offline || (network == .checking && Self.hasActiveWiFiInterface())
+        let isCellular = allowCellular && network == .cellular
+        let isAppActive = UIApplication.shared.applicationState == .active
+        let isBusyOrInstalling = busy || installing || silentConnecting || waiting != nil
+        let inCooldown: Bool = {
+            if isWiFiOrOffline {
+                return lastSilentAttempt.map { Date().timeIntervalSince($0) < 15 } ?? false
             }
-            return true
-        } catch {
-            connected = false
-            serviceCount = nil
-            udid = nil
-            status = "未连接"
-            record("自动连接未建立：\(error.localizedDescription)")
+            if isCellular {
+                return lastCellularAutoAttempt.map { Date().timeIntervalSince($0) < 60 } ?? false
+            }
             return false
+        }()
+        let onCall = isOnActiveCall
+
+        let action = RemotePairingAutoConnectPolicy.action(
+            installationMethod: method,
+            hasImportedPair: hasImportedPair,
+            isCellular: isCellular,
+            isWiFiOrOffline: isWiFiOrOffline,
+            isAppActive: isAppActive,
+            isLocked: locked,
+            isOnActiveCall: onCall,
+            isBusyOrInstalling: isBusyOrInstalling,
+            manuallyDisconnected: manuallyDisconnected,
+            inCooldown: inCooldown
+        )
+
+        switch action {
+        case .none:
+            if isCellular && onCall && method == 1 && hasImportedPair && isAppActive && !locked && !isBusyOrInstalling && !manuallyDisconnected {
+                let note = "当前正在通话，已跳过蜂窝自动重连"
+                if events.last?.hasSuffix(note) != true {
+                    record(note)
+                }
+            }
+            return connected
+        case .silentDirect:
+            guard let pairBase64 = try? Self.pair().base64EncodedString() else { return false }
+            silentConnecting = true
+            lastSilentAttempt = Date()
+            defer { silentConnecting = false }
+            do {
+                let reply = try await PersonalBridge.request("rpConnect", ["pair": pairBase64])
+                guard reply.connected == true else { return false }
+                connected = true
+                serviceCount = reply.services
+                if let value = reply.udid, !value.isEmpty { udid = value }
+                status = "已连接"
+                if let count = reply.services {
+                    detail = "RSD · \(count) 项服务（自动连接）"
+                    record("启动/Wi-Fi 自动连接成功，RSD · \(count) 项服务")
+                } else {
+                    detail = "自动连接成功"
+                    record("启动/Wi-Fi 自动连接成功")
+                }
+                return true
+            } catch {
+                connected = false
+                serviceCount = nil
+                udid = nil
+                status = "未连接"
+                record("自动连接未建立：\(error.localizedDescription)")
+                return false
+            }
+        case .cellularShortcut:
+            lastCellularAutoAttempt = Date()
+            do {
+                try await reconnect(interactive: true, automatic: true)
+                lastCellularAutoAttempt = nil
+                return connected
+            } catch {
+                return false
+            }
         }
+    }
+
+    @discardableResult
+    func connectSilentlyOnWiFiIfNeeded() async -> Bool {
+        await autoConnectIfNeeded(allowCellular: false)
     }
 
     func queryInstalledApplications(for identifiers: Set<String>) async -> [String: DeviceInstalledApplication]? {
         guard !busy, !installing else { return nil }
         if !connected {
-            guard await connectSilentlyOnWiFiIfNeeded() else { return nil }
+            guard await autoConnectIfNeeded(allowCellular: false) else { return nil }
         }
         guard connected else { return nil }
         guard !identifiers.isEmpty else { return [:] }
@@ -242,9 +309,13 @@ final class RemotePairingInstallation: ObservableObject {
         }
     }
 
-    func reconnect(interactive: Bool) async throws {
+    func reconnect(interactive: Bool, automatic: Bool = false) async throws {
         let pairBase64 = try Self.pair().base64EncodedString()
         guard !busy else { throw PersonalFailure("正在建立配对连接，请稍候") }
+        manuallyDisconnected = false
+        if !automatic {
+            lastCellularAutoAttempt = nil
+        }
         busy = true
         events.removeAll()
         defer {

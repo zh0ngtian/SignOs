@@ -58,7 +58,7 @@ struct TunnelView: View {
 			} header: {
 				Text("Remote Pairing 隧道")
 			} footer: {
-				Text("通过回环 VPN（Quantumult X 或 LocalDevVPN）连接本机 10.7.0.1:49152。Wi-Fi 下直接建连；蜂窝网络下会调用「\(HotspotLink.name)」开启飞行模式约 3 秒完成配对认证并自动恢复蜂窝，期间通话与数据会短暂中断。隧道建立后可在蜂窝下持续复用，锁屏断开后点按一键重连即可。")
+				Text("通过回环 VPN（Quantumult X 或 LocalDevVPN）连接本机 10.7.0.1:49152。Wi-Fi 下静默直连；纯蜂窝网络下只要当前不在通话，打开应用或回前台时会自动调用「\(HotspotLink.name)」开启飞行模式约 3 秒完成配对认证并恢复蜂窝，通话期间不会自动触发。隧道建立后可持续复用。")
 			}
 
 			Section {

@@ -46,6 +46,38 @@ enum PersonalTransportPolicy {
     }
 }
 
+enum RemotePairingAutoConnectAction: Equatable {
+    case none
+    case silentDirect
+    case cellularShortcut
+}
+
+enum RemotePairingAutoConnectPolicy {
+    static func action(
+        installationMethod: Int,
+        hasImportedPair: Bool,
+        isCellular: Bool,
+        isWiFiOrOffline: Bool,
+        isAppActive: Bool,
+        isLocked: Bool,
+        isOnActiveCall: Bool,
+        isBusyOrInstalling: Bool,
+        manuallyDisconnected: Bool,
+        inCooldown: Bool
+    ) -> RemotePairingAutoConnectAction {
+        guard installationMethod == 1, hasImportedPair, !isLocked, !isBusyOrInstalling,
+              !manuallyDisconnected, !inCooldown
+        else { return .none }
+        if isWiFiOrOffline {
+            return .silentDirect
+        }
+        if isCellular, isAppActive, !isOnActiveCall {
+            return .cellularShortcut
+        }
+        return .none
+    }
+}
+
 enum LockdownImport {
     // Only the system picker's temporary copy belongs to us. Never remove a provider's original.
     static func readPickerCopy(_ url: URL) throws -> Data {
