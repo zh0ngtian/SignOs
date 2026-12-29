@@ -34,38 +34,37 @@ struct BackupRestoreView: View {
 	]
 
 	var body: some View {
-		NBNavigationView(.localized("Backup & Restore")) {
-			Form {
-				NBSection(.localized("Backup")) {
-					Button {
-						_export()
-					} label: {
-						Label(.localized("Export Sources & Settings"), systemImage: "square.and.arrow.up")
-					}
-				} footer: {
-					Text(.localized("Exports your repositories and all SignOs preferences to a file. Certificates are not included."))
+		Form {
+			NBSection(.localized("Backup")) {
+				Button {
+					_export()
+				} label: {
+					Label(.localized("Export Sources & Settings"), systemImage: "square.and.arrow.up")
 				}
+			} footer: {
+				Text(.localized("Exports your repositories and all SignOs preferences to a file. Certificates are not included."))
+			}
 
-				NBSection(.localized("Restore")) {
-					Button {
-						_isImporting = true
-					} label: {
-						Label(.localized("Import Backup File"), systemImage: "square.and.arrow.down")
-					}
-				} footer: {
-					Text(.localized("Adds the repositories from a backup and applies its preferences."))
+			NBSection(.localized("Restore")) {
+				Button {
+					_isImporting = true
+				} label: {
+					Label(.localized("Import Backup File"), systemImage: "square.and.arrow.down")
 				}
+			} footer: {
+				Text(.localized("Adds the repositories from a backup and applies its preferences."))
+			}
 
-				if let message = _statusMessage {
-					Section {
-						Text(message)
-							.font(.footnote)
-							.foregroundStyle(.secondary)
-					}
+			if let message = _statusMessage {
+				Section {
+					Text(message)
+						.font(.footnote)
+						.foregroundStyle(.secondary)
 				}
 			}
 		}
 		.navigationTitle(.localized("Backup & Restore"))
+		.navigationBarTitleDisplayMode(.inline)
 		.sheet(isPresented: $_isImporting) {
 			FileImporterRepresentableView(
 				allowedContentTypes: [.json],
@@ -149,8 +148,7 @@ extension BackupRestoreView {
 				}
 			}
 
-			_statusMessage = .localized("Restored %lld settings and %lld sources.")
-				.replacingOccurrences(of: "%lld", with: "\(restored), \(sources.count)")
+			_statusMessage = .localized("Restored %lld settings and %lld sources.", arguments: restored, sources.count)
 		} catch {
 			_statusMessage = .localized("Restore failed: %@").replacingOccurrences(of: "%@", with: error.localizedDescription)
 		}

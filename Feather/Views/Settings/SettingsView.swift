@@ -9,6 +9,7 @@ import SwiftUI
 import NimbleViews
 import UIKit
 import IDeviceSwift
+import LocalAuthentication
 
 // MARK: - Icon tile (Settings.app style colored square)
 struct WSIconTile: View {
@@ -31,6 +32,7 @@ struct WSIconTile: View {
 struct SettingsView: View {
 	@AppStorage("SignOs.biometricLock") private var _biometricLock: Bool = false
 	@AppStorage("SignOs.defaultTab") private var _defaultTabRaw: String = TabEnum.sources.rawValue
+	@State private var _biometricError: String?
 
 	// MARK: Body
 	var body: some View {
@@ -46,6 +48,14 @@ struct SettingsView: View {
 				_danger()
 				_footer()
 			}
+		}
+		.alert("无法启用应用锁", isPresented: Binding(
+			get: { _biometricError != nil },
+			set: { if !$0 { _biometricError = nil } }
+		)) {
+			Button("好", role: .cancel) { _biometricError = nil }
+		} message: {
+			Text(_biometricError ?? "")
 		}
 	}
 }
@@ -94,6 +104,14 @@ extension SettingsView {
 					Text(.localized("Launch Tab"))
 				}
 			}
+
+			NavigationLink(destination: AutomationSettingsView()) {
+				HStack(spacing: 12) {
+					WSIconTile(systemImage: "arrow.triangle.2.circlepath.circle.fill", color: .cyan)
+					Text("自动更新与签名")
+				}
+			}
+			.accessibilityIdentifier("settings-automation")
 		} header: {
 			Text(.localized("General"))
 		} footer: {
@@ -210,7 +228,33 @@ extension SettingsView {
 	@ViewBuilder
 	private func _privacy() -> some View {
 		Section {
-			Toggle(isOn: $_biometricLock) {
+			Toggle(isOn: Binding(
+				get: { _biometricLock },
+				set: { enable in
+					if !enable {
+						_biometricLock = false
+						return
+					}
+					let context = LAContext()
+					var authError: NSError?
+					guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+						_biometricError = "当前设备未设置面容 ID、触控 ID 或锁屏密码，无法启用应用锁。"
+						return
+					}
+					context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "验证身份以启用 SignOs 应用锁") { success, error in
+						DispatchQueue.main.async {
+							if success {
+								_biometricLock = true
+							} else if let error {
+								let code = (error as NSError).code
+								if code != LAError.userCancel.rawValue && code != LAError.systemCancel.rawValue {
+									_biometricError = error.localizedDescription
+								}
+							}
+						}
+					}
+				}
+			)) {
 				HStack(spacing: 12) {
 					WSIconTile(systemImage: "faceid", color: .blue)
 					Text(.localized("Face ID Lock"))

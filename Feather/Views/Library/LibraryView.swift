@@ -12,6 +12,7 @@ struct LibraryView: View {
     @ObservedObject private var signer = AutoSignManager.shared
     @ObservedObject private var access = SourceAccessManager.shared
     @ObservedObject private var checker = AutoUpdateManager.shared
+    @ObservedObject private var retention = InstallPackageRetention.shared
     @AppStorage("SignOs.applicationScope") private var scope = "all"
     @State private var search = ""
     @State private var importing = false
@@ -34,12 +35,17 @@ struct LibraryView: View {
         return status == .notInstalled || (status == .unknown && application.latestSigned == nil)
     }
 
+    private var effectiveScope: String {
+        (scope == "expiring" && personal.records.isEmpty) ? "all" : scope
+    }
+
     private var pending: Int { applications.filter(isPending).count }
     private var filtered: [ManagedApplication] {
-        applications.filter {
-            (scope != "updates" || updates.update(for: $0.primary) != nil) &&
-            (scope != "expiring" || personal.due.map(\.id).contains($0.id)) &&
-            (scope != "pending" || isPending($0)) &&
+        let activeScope = effectiveScope
+        return applications.filter {
+            (activeScope != "updates" || updates.update(for: $0.primary) != nil) &&
+            (activeScope != "expiring" || personal.due.map(\.id).contains($0.id)) &&
+            (activeScope != "pending" || isPending($0)) &&
             (search.isEmpty || ($0.primary.name ?? "").localizedCaseInsensitiveContains(search) || $0.id.localizedCaseInsensitiveContains(search))
         }
     }
@@ -70,13 +76,13 @@ struct LibraryView: View {
                         if !personal.message.isEmpty { Text(personal.message).font(.footnote).foregroundStyle(.secondary) }
                     }
                     if filtered.isEmpty {
-                        WSEmptyState(icon: scope == "updates" ? "checkmark.seal" : "square.stack.3d.up",
+                        WSEmptyState(icon: effectiveScope == "updates" ? "checkmark.seal" : "square.stack.3d.up",
                             title: emptyTitle,
                             message: search.isEmpty ? "导入应用，或从软件源下载。下拉可检查更新。" : "没有匹配的应用。")
                             // The segmented picker draws 1 pt below its layout bounds.
                             .padding(.top, 1)
                     } else {
-                        if scope == "updates" {
+                        if effectiveScope == "updates" {
                             HStack {
                                 Text("可更新 \(filtered.count) 个应用").font(.subheadline).foregroundStyle(.secondary)
                                 Spacer()
@@ -92,6 +98,17 @@ struct LibraryView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu {
+                                    if let signed = application.latestSigned as? Signed {
+                                        if AppOperations.isAllowed(signed) {
+                                            Button("安装", systemImage: "square.and.arrow.down") {
+                                                signer.enqueueInstall(app: signed)
+                                            }
+                                        }
+                                        Button("打开应用", systemImage: "arrow.up.forward.app") {
+                                            UIApplication.openApp(with: application.id)
+                                        }
+                                        Divider()
+                                    }
                                     Button("删除", systemImage: "trash", role: .destructive) {
                                         deletion = AppPackageDeletion.Request(application: application)
                                     }
@@ -109,8 +126,9 @@ struct LibraryView: View {
                     }
                     ForEach(unknownDownloads) { WSDownloadCard(download: $0) }
                     addApp
-                    if applications.contains(where: { $0.latestSigned != nil }) {
-                        Button("批量更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)) }
+                    let replaceable = applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)
+                    if !replaceable.isEmpty {
+                        Button("批量更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: replaceable) }
                             .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
                     }
                 }
@@ -136,15 +154,26 @@ struct LibraryView: View {
                 TextField("URL", text: $urlText).textInputAutocapitalization(.never)
                 Button("取消", role: .cancel) { urlText = "" }
                 Button("导入") {
-                    if let url = URL(string: urlText), ["http", "https"].contains(url.scheme) {
-                        _ = downloads.startDownload(from: url, id: "FeatherManualDownload_\(UUID().uuidString)")
-                    }
+                    let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
                     urlText = ""
+                    if let url = URL(string: trimmed),
+                       let scheme = url.scheme?.lowercased(),
+                       scheme == "http" || scheme == "https" {
+                        _ = downloads.startDownload(from: url, id: "FeatherManualDownload_\(UUID().uuidString)")
+                    } else {
+                        AppOperations.showError("请输入有效的 http 或 https 下载地址。")
+                    }
                 }
             }
             .sheet(item: $replacement) { CertificateReplacementView(apps: $0.apps) }
             .packageDeletionConfirmation($deletion)
             .task { access.cleanupDeletedSubscriptions() }
+            .onAppear {
+                if scope == "expiring" && personal.records.isEmpty { scope = "all" }
+            }
+            .onChange(of: personal.records.isEmpty) { _, isEmpty in
+                if isEmpty && scope == "expiring" { scope = "all" }
+            }
         }
         .task(id: query) {
             if query.canQuery { await direct.refreshInstalledApplications(for: query.identifiers) }
@@ -158,10 +187,11 @@ struct LibraryView: View {
     }
 
     private var emptyTitle: String {
+        let activeScope = effectiveScope
         if !search.isEmpty { return "没有匹配的应用" }
-        if scope == "expiring" { return "暂无即将到期的应用" }
-        if scope == "pending" { return "暂无待安装应用" }
-        guard scope == "updates" else { return "暂无应用" }
+        if activeScope == "expiring" { return "暂无即将到期的应用" }
+        if activeScope == "pending" { return "暂无待安装应用" }
+        guard activeScope == "updates" else { return "暂无应用" }
         if checker.isAutoChecking || updates.isChecking { return "正在检查更新" }
         if !updates.checkIssues.isEmpty { return "更新检查未完成" }
         if updates.lastCheckedDate == nil { return "尚未检查更新" }
@@ -176,7 +206,7 @@ struct LibraryView: View {
                 if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }.accessibilityLabel("清除搜索") }
             }
             .padding(12).background(WSRadius.continuous(12).fill(WSSurface.card))
-            Picker("筛选应用", selection: $scope) {
+            Picker("筛选应用", selection: Binding(get: { effectiveScope }, set: { scope = $0 })) {
                 Text("全部").tag("all")
                 Text("可更新 \(updates.updates.count)").tag("updates")
                 Text("待安装 \(pending)").tag("pending")
@@ -217,7 +247,7 @@ struct LibraryView: View {
             }
             if let error = signer.installErrors[application.id] { Text(error).font(.footnote).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             if let download = download(for: application) { WSDownloadCard(download: download) }
-            if scope == "updates", let update {
+            if effectiveScope == "updates", let update {
                 UpdateReleaseNotesView(releases: update.releaseHistory,
                     sourceName: update.sourceProvenance.sourceRepositoryName ?? "软件源")
             }
@@ -241,16 +271,21 @@ struct LibraryView: View {
             let title = status == .notInstalled ? "安装新版" : "Update"
             WSSearchCapsuleButton(title: signer.installErrors[application.id] == nil ? title : "重试更新") { AppOperations.update(update) }
         } else if let signed = application.latestSigned as? Signed {
+            let needsPendingInstall = status == .unknown
+                && retention.hasPendingInstallation(for: signed.uuid)
+                && !(signed.uuid.map(signer.confirmedInstallUUIDs.contains) ?? false)
             if signer.installErrors[application.id] != nil, AppOperations.isAllowed(signed) {
                 WSSearchCapsuleButton(title: "重试安装") { signer.enqueueInstall(app: signed) }
             } else if let cert = Storage.shared.getCertificate(from: signed), !AppOperations.isValid(cert), AppOperations.isAllowed(signed) {
                 WSSearchCapsuleButton(title: "重新签名") { replacement = CertificateReplacementRequest(apps: [signed]) }
-            } else if status != .notInstalled {
-                WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }
-            } else if AppOperations.isAllowed(signed) {
-                WSSearchCapsuleButton(title: "Install") { signer.enqueueInstall(app: signed) }
+            } else if status == .notInstalled || needsPendingInstall {
+                if AppOperations.isAllowed(signed) {
+                    WSSearchCapsuleButton(title: "Install") { signer.enqueueInstall(app: signed) }
+                } else {
+                    Image(systemName: "pause.circle").foregroundStyle(.secondary)
+                }
             } else {
-                Image(systemName: "pause.circle").foregroundStyle(.secondary)
+                WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }
             }
         } else if status.isInstalled {
             WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }

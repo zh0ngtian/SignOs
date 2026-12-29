@@ -175,6 +175,11 @@ final class AutoSignManager: ObservableObject {
         enqueue(app: app, reason: targetAppUUID == nil ? .autoSign : .autoUpdate, certificate: cert, options: options, force: force)
 	}
 
+    func clearInstallError(for identifier: String?) {
+        guard let identifier else { return }
+        installErrors.removeValue(forKey: identifier)
+    }
+
     func cancelPending(where matches: (any AppInfoPresentable) -> Bool) {
         queue.removeAll { job in _resolveApp(uuid: job.appUUID).map(matches) ?? true }
         if let job = currentJob, let app = _resolveApp(uuid: job.appUUID), matches(app) { suppressedJobs.insert(job.id) }
@@ -184,6 +189,7 @@ final class AutoSignManager: ObservableObject {
 		guard currentJob?.appUUID != job.appUUID else { return }
 		guard !queue.contains(where: { $0.appUUID == job.appUUID }) else { return }
 
+		clearInstallError(for: job.appIdentifier)
 		queue.append(job)
 
 		if !_isRunning {

@@ -118,17 +118,6 @@ struct SigningView: View {
 			}
 			.disabled(_isSigning)
 			.animation(.smooth, value: _isSigning)
-			.simultaneousGesture(
-				DragGesture(minimumDistance: 25)
-					.onEnded { value in
-						guard
-							value.startLocation.x < 44,
-							value.translation.width > 60,
-							abs(value.translation.height) < 60
-						else { return }
-						dismiss()
-					}
-			)
 		}
 	}
 }
@@ -372,6 +361,8 @@ extension SigningView {
 					actions: [ok]
 				)
 			} else {
+                AutoSignManager.shared.clearInstallError(for: options.appIdentifier)
+                AutoSignManager.shared.clearInstallError(for: app.identifier)
                 UpdateManager.shared.sourceAvailabilityChanged(localApps: AppOperations.packages())
                 AutoUpdateManager.shared.updateBadgeFromState()
                 do {

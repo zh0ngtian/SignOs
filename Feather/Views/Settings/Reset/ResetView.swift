@@ -12,16 +12,27 @@ import CoreData
 
 // MARK: - View
 struct ResetView: View {
+	@State private var _cacheStatus: String?
+	@State private var _cacheRevision = 0
+
 	// MARK: Body
 	var body: some View {
 		NBList(.localized("Reset")) {
 			_cache()
 			_coredata()
 			_all()
+			if let status = _cacheStatus {
+				Section {
+					Text(status)
+						.font(.footnote)
+						.foregroundStyle(.secondary)
+				}
+			}
 		}
 	}
 	
 	private func _cacheSize() -> String {
+		_ = _cacheRevision
 		var totalCacheSize = URLCache.shared.currentDiskUsage
 		if let nukeCache = ImagePipeline.shared.configuration.dataCache as? DataCache {
 			totalCacheSize += nukeCache.totalSize
@@ -32,6 +43,7 @@ struct ResetView: View {
 	static func resetAlert(
 		title: String,
 		message: String = "",
+		restartsApp: Bool = true,
 		action: @escaping () -> Void
 	) {
 		let action = UIAlertAction(
@@ -39,7 +51,9 @@ struct ResetView: View {
 			style: .destructive
 		) { _ in
 			action()
-			UIApplication.shared.suspendAndReopen()
+			if restartsApp {
+				UIApplication.shared.suspendAndReopen()
+			}
 		}
 		
 		let style: UIAlertController.Style = UIDevice.current.userInterfaceIdiom == .pad
@@ -65,17 +79,22 @@ extension ResetView {
 	private func _cache() -> some View {
 		Section {
 			Button(.localized("Reset Work Cache"), systemImage: "xmark.rectangle.portrait") {
-				Self.resetAlert(title: .localized("Reset Work Cache")) {
+				Self.resetAlert(title: .localized("Reset Work Cache"), restartsApp: false) {
 					Self.clearWorkCache()
+					_cacheRevision += 1
+					_cacheStatus = "已清理临时工作缓存。"
 				}
 			}
 			
 			Button(.localized("Reset Network Cache"), systemImage: "xmark.rectangle.portrait") {
 				Self.resetAlert(
 					title: .localized("Reset Network Cache"),
-					message: _cacheSize()
+					message: _cacheSize(),
+					restartsApp: false
 				) {
 					Self.clearNetworkCache()
+					_cacheRevision += 1
+					_cacheStatus = "已清理网络与图片缓存。"
 				}
 			}
 		}
@@ -86,7 +105,7 @@ extension ResetView {
 		Section {
 			Button(.localized("Reset Sources"), systemImage: "xmark.circle") {
 				Self.resetAlert(
-					title: .localized("Reset Signed Apps"),
+					title: .localized("Reset Sources"),
 					message: Storage.shared.countContent(for: AltSource.self)
 				) {
 					Self.resetSources()

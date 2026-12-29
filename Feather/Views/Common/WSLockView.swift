@@ -12,6 +12,8 @@ struct WSLockView: View {
 	let onUnlock: () -> Void
 
 	@State private var _isAuthenticating = false
+	@State private var _authUnavailableMessage: String?
+	@State private var _lastFailureMessage: String?
 
 	var body: some View {
 		ZStack {
@@ -23,32 +25,52 @@ struct WSLockView: View {
 					.font(.system(size: 56, weight: .light))
 					.foregroundStyle(.tint)
 
-				Text("SignOs Locked")
+				Text("SignOs 已锁定")
 					.font(.title2.weight(.bold))
 
-				Text("Unlock to continue.")
+				Text(_authUnavailableMessage ?? _lastFailureMessage ?? "请验证身份以继续使用。")
 					.font(.subheadline)
-					.foregroundStyle(.secondary)
+					.foregroundStyle(_authUnavailableMessage != nil ? .orange : .secondary)
+					.multilineTextAlignment(.center)
 
-				Button {
-					_authenticate()
-				} label: {
-					HStack(spacing: 8) {
-						Image(systemName: "faceid")
-						Text("Unlock")
+				if _authUnavailableMessage != nil {
+					Button {
+						UserDefaults.standard.set(false, forKey: "SignOs.biometricLock")
+						onUnlock()
+					} label: {
+						Text("关闭应用锁并进入")
 							.font(.headline)
+							.foregroundStyle(.white)
+							.padding(.horizontal, 28)
+							.frame(minHeight: 50)
+							.background(
+								RoundedRectangle(cornerRadius: 16, style: .continuous)
+									.fill(.tint)
+							)
 					}
-					.foregroundStyle(.white)
-					.padding(.horizontal, 32)
-					.frame(minHeight: 50)
-					.background(
-						RoundedRectangle(cornerRadius: 16, style: .continuous)
-							.fill(.tint)
-					)
+					.buttonStyle(.plain)
+					.padding(.top, 8)
+				} else {
+					Button {
+						_authenticate()
+					} label: {
+						HStack(spacing: 8) {
+							Image(systemName: "faceid")
+							Text("解锁")
+								.font(.headline)
+						}
+						.foregroundStyle(.white)
+						.padding(.horizontal, 32)
+						.frame(minHeight: 50)
+						.background(
+							RoundedRectangle(cornerRadius: 16, style: .continuous)
+								.fill(.tint)
+						)
+					}
+					.buttonStyle(.plain)
+					.padding(.top, 8)
+					.disabled(_isAuthenticating)
 				}
-				.buttonStyle(.plain)
-				.padding(.top, 8)
-				.disabled(_isAuthenticating)
 			}
 			.padding(32)
 		}
@@ -60,14 +82,26 @@ struct WSLockView: View {
 
 		let context = LAContext()
 		var error: NSError?
-		guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return }
+		guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+			_authUnavailableMessage = "当前设备未启用面容 ID、触控 ID 或锁屏密码，无法进行身份验证。"
+			return
+		}
 
+		_authUnavailableMessage = nil
+		_lastFailureMessage = nil
 		_isAuthenticating = true
-		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: .localized("Unlock SignOs")) { success, _ in
+		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: .localized("Unlock SignOs")) { success, evalError in
 			DispatchQueue.main.async {
 				_isAuthenticating = false
 				if success {
 					onUnlock()
+				} else if let evalError {
+					let code = (evalError as NSError).code
+					if code == LAError.passcodeNotSet.rawValue || code == LAError.biometryNotAvailable.rawValue {
+						_authUnavailableMessage = "当前设备未启用面容 ID、触控 ID 或锁屏密码，无法进行身份验证。"
+					} else {
+						_lastFailureMessage = evalError.localizedDescription
+					}
 				}
 			}
 		}

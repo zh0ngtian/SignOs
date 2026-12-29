@@ -179,9 +179,24 @@ enum FR {
 	static func handleSource(
 		_ urlString: String,
 		silent: Bool = false,
+		onFailure: ((String) -> Void)? = nil,
 		competion: @escaping () -> Void
 	) {
-		guard let url = URL(string: urlString) else { return }
+		let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard let url = URL(string: trimmed),
+			  let scheme = url.scheme?.lowercased(),
+			  scheme == "http" || scheme == "https"
+		else {
+			let message = "请输入有效的 http 或 https 软件源地址。"
+			if let onFailure {
+				DispatchQueue.main.async { onFailure(message) }
+			} else if !silent {
+				DispatchQueue.main.async {
+					UIAlertController.showAlertWithOk(title: .localized("Error"), message: message)
+				}
+			}
+			return
+		}
 		
 		NBFetchService().fetch<ASRepository>(from: url) { (result: Result<ASRepository, Error>) in
 			switch result {
@@ -190,15 +205,24 @@ enum FR {
 				
 				if !Storage.shared.sourceExists(id) {
 					Storage.shared.addSource(url, repository: data, id: id) { _ in
-						competion()
+						DispatchQueue.main.async {
+							competion()
+						}
 					}
-				} else if !silent {
-					DispatchQueue.main.async {
-						UIAlertController.showAlertWithOk(title: .localized("Error"), message: .localized("Repository already added."))
+				} else {
+					let message = String.localized("Repository already added.")
+					if let onFailure {
+						DispatchQueue.main.async { onFailure(message) }
+					} else if !silent {
+						DispatchQueue.main.async {
+							UIAlertController.showAlertWithOk(title: .localized("Error"), message: message)
+						}
 					}
 				}
 			case .failure(let error):
-				if !silent {
+				if let onFailure {
+					DispatchQueue.main.async { onFailure(error.localizedDescription) }
+				} else if !silent {
 					DispatchQueue.main.async {
 						UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
 					}

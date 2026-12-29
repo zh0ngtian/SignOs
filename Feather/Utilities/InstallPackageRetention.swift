@@ -1,8 +1,9 @@
 import Foundation
+import Combine
 
 /// Persist cleanup plans so a manual retry after relaunch uses the same packages.
 @MainActor
-final class InstallPackageRetention {
+final class InstallPackageRetention: ObservableObject {
 	static let shared = InstallPackageRetention()
 	private let defaults: UserDefaults
 	private let key = "SignOs.pendingInstallCleanup"
@@ -35,10 +36,17 @@ final class InstallPackageRetention {
 			return (try? JSONDecoder().decode([String: Plan].self, from: data)) ?? [:]
 		}
 		set {
+			objectWillChange.send()
 			if let data = try? JSONEncoder().encode(newValue) {
 				defaults.set(data, forKey: key)
 			}
 		}
+	}
+
+	/// Whether a signed package still has an unfinished installation plan awaiting retry or completion.
+	func hasPendingInstallation(for signedUUID: String?) -> Bool {
+		guard let signedUUID else { return false }
+		return plans[signedUUID] != nil
 	}
 
 	/// Automatic cleanup and unconfirmed manual deletion preserve pending/failed installation packages.

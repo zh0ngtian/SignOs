@@ -54,6 +54,7 @@ struct SourcesAddView: View {
 	
 	@State private var _isImporting = false
 	@State private var _sourceURL = ""
+	@State private var _errorMessage: String?
 	
 	// MARK: Body
 	var body: some View {
@@ -71,23 +72,27 @@ struct SourcesAddView: View {
 				Section {
 					Button(.localized("Import"), systemImage: "square.and.arrow.down") {
 						_isImporting = true
+						_errorMessage = nil
 						_fetchImportedRepositories(UIPasteboard.general.string) {
+							_isImporting = false
 							dismiss()
+						} onFailure: { message in
+							_isImporting = false
+							_errorMessage = message
 						}
 					}
+					.disabled(_isImporting)
 					
 					Button(.localized("Export"), systemImage: "doc.on.doc") {
-						let sources = Storage.shared.getSources()
-						guard !sources.isEmpty else {
+						let urls = Storage.shared.getSources().compactMap { $0.sourceURL?.absoluteString }
+						guard !urls.isEmpty else {
 							UIAlertController.showAlertWithOk(
 								title: .localized("Error"),
 								message: .localized("No sources to export")
 							)
 							return
 						}
-						UIPasteboard.general.string = sources.map {
-							$0.sourceURL!.absoluteString
-						}.joined(separator: "\n")
+						UIPasteboard.general.string = urls.joined(separator: "\n")
 						UIAlertController.showAlertWithOk(
 							title: .localized("Success"),
 							message: .localized("Sources copied to clipboard")
@@ -97,6 +102,14 @@ struct SourcesAddView: View {
 					}
 				} footer: {
 					Text(.localized("Supports importing from KravaSign/MapleSign and ESign."))
+				}
+
+				if let errorMessage = _errorMessage {
+					Section {
+						Label(errorMessage, systemImage: "exclamationmark.circle")
+							.font(.footnote)
+							.foregroundStyle(.orange)
+					}
 				}
 				
 				if !_filteredRecommendedSourcesData.isEmpty {
@@ -130,9 +143,15 @@ struct SourcesAddView: View {
 						.localized("Save"),
 						style: .text,
 						placement: .confirmationAction,
-						isDisabled: _sourceURL.isEmpty
+						isDisabled: _sourceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 					) {
-						FR.handleSource(_sourceURL) {
+						_isImporting = true
+						_errorMessage = nil
+						FR.handleSource(_sourceURL, onFailure: { message in
+							_isImporting = false
+							_errorMessage = message
+						}) {
+							_isImporting = false
 							dismiss()
 						}
 					}
@@ -159,16 +178,29 @@ struct SourcesAddView: View {
 	
 	private func _fetchImportedRepositories(
 		_ code: String?,
-		competion: @escaping () -> Void
+		competion: @escaping () -> Void,
+		onFailure: @escaping (String) -> Void
 	) {
-		guard let code else { return }
+		guard let code = code?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty else {
+			onFailure("剪贴板为空，请先复制软件源地址或导入码。")
+			return
+		}
 		
 		let handler = ASDeobfuscator(with: code)
 		let repoUrls = handler.decode().compactMap { URL(string: $0) }
-		guard !repoUrls.isEmpty else { return }
+		guard !repoUrls.isEmpty else {
+			onFailure("剪贴板中没有可识别的软件源地址。")
+			return
+		}
 		
 		Task {
 			let fetched = await _concurrentFetchRepositories(from: repoUrls)
+			guard !fetched.isEmpty else {
+				await MainActor.run {
+					onFailure("无法加载剪贴板中的软件源，请检查网络或地址后重试。")
+				}
+				return
+			}
 			
 			let dict = Dictionary(fetched, uniquingKeysWith: { first, _ in first })
 

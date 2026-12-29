@@ -8,11 +8,15 @@ struct CloudSourceManagerView: View {
     @State private var store = CloudSourceStore()
     @State private var token = ""
     @State private var isAdding = false
+    @State private var resolvedManagementAddress: String?
+    @State private var isProbingManagement = false
+
+    private var activeManagementAddress: String? { managementAddress ?? resolvedManagementAddress }
 
     var body: some View {
         Form {
             localBundleIdentifierSection
-            if let managementAddress {
+            if let activeManagementAddress {
                 if let snapshot = store.snapshot {
                     Section {
                         LabeledContent("软件源", value: snapshot.settings.name)
@@ -24,16 +28,20 @@ struct CloudSourceManagerView: View {
                     subscriptionSection(snapshot)
                 } else {
                     Section {
-                        LabeledContent("服务 HTTPS 地址") { Text(managementAddress).font(.caption).textSelection(.enabled) }
+                        LabeledContent("服务 HTTPS 地址") { Text(activeManagementAddress).font(.caption).textSelection(.enabled) }
                         SecureField("管理 Token", text: $token)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityIdentifier("cloud-source-token")
-                        Button("连接") { Task { await store.connect(address: managementAddress, token: token, expectedIdentifier: source.identifier) } }
+                        Button("连接") { Task { await store.connect(address: activeManagementAddress, token: token, expectedIdentifier: source.identifier) } }
                             .disabled(store.isBusy || token.isEmpty)
                             .accessibilityIdentifier("cloud-source-connect")
                     } header: { Text("连接远端软件源") } footer: {
                         Text("输入管理 Token 后，可以添加订阅和查看同步结果。")
                     }
+                }
+            } else if isProbingManagement {
+                Section("远端软件源") {
+                    ProgressView("正在检查是否支持远端管理…")
                 }
             }
             SourceManagementSection(source: source, viewModel: SourcesViewModel.shared)
@@ -47,11 +55,22 @@ struct CloudSourceManagerView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable {
             try? await sources.refreshSource(source)
+            if activeManagementAddress == nil {
+                resolvedManagementAddress = await CloudSourceEndpoint.verifiedManagementURL(for: source.sourceURL)?.absoluteString
+            }
             if store.snapshot != nil { await store.refresh() }
         }
         .sheet(isPresented: $isAdding) { NavigationStack { CloudSourceSubscriptionForm(store: store) } }
-        .task(id: managementAddress) {
-            guard let managementAddress else { return }
+        .task(id: source.sourceURL) {
+            guard managementAddress == nil, !source.isDeleted else { return }
+            isProbingManagement = true
+            defer { isProbingManagement = false }
+            let endpoint = await CloudSourceEndpoint.verifiedManagementURL(for: source.sourceURL)
+            guard !Task.isCancelled, !source.isDeleted else { return }
+            resolvedManagementAddress = endpoint?.absoluteString
+        }
+        .task(id: activeManagementAddress) {
+            guard let activeManagementAddress else { return }
             store.onEntryDeleted = { [weak store] entry, url, identifier in
                 if let url {
                     let bundle = entry.current?.metadata.bundleIdentifier ?? entry.history.first?.metadata.bundleIdentifier
@@ -62,9 +81,9 @@ struct CloudSourceManagerView: View {
             store.onBackupRestored = { url, identifier in
                 if let url { SourceAccessManager.shared.clearDeletedSubscriptions(url: url, identifier: identifier) }
             }
-            if let endpoint = try? CloudSourceEndpoint.baseURL(managementAddress), let saved = CloudSourceCredentials.read(for: endpoint) {
+            if let endpoint = try? CloudSourceEndpoint.baseURL(activeManagementAddress), let saved = CloudSourceCredentials.read(for: endpoint) {
                 token = saved
-                await store.connect(address: managementAddress, token: saved, expectedIdentifier: source.identifier)
+                await store.connect(address: activeManagementAddress, token: saved, expectedIdentifier: source.identifier)
             }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }

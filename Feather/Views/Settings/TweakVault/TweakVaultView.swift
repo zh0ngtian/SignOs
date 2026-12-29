@@ -30,40 +30,39 @@ struct TweakVaultView: View {
 	}
 
 	var body: some View {
-		NBNavigationView(.localized("Tweak Vault")) {
-			Group {
-				if _files.isEmpty {
-					emptyState
-				} else {
-					list
-				}
+		Group {
+			if _files.isEmpty {
+				emptyState
+			} else {
+				list
 			}
-			.toolbar {
-				NBToolbarButton(
-					systemImage: "plus",
-					style: .icon,
-					placement: .topBarTrailing
-				) {
-					_isImporting = true
-				}
-			}
-			.sheet(isPresented: $_isImporting) {
-				FileImporterRepresentableView(
-					allowedContentTypes: [.dylib, .deb],
-					allowsMultipleSelection: true,
-					onDocumentsPicked: { urls in
-						guard !urls.isEmpty else { return }
-						for url in urls {
-							_store(url)
-						}
-						_files = Self.vaultFiles()
-					}
-				)
-				.ignoresSafeArea()
-			}
-			.onAppear { _files = Self.vaultFiles() }
 		}
 		.navigationTitle(.localized("Tweak Vault"))
+		.navigationBarTitleDisplayMode(.inline)
+		.toolbar {
+			NBToolbarButton(
+				systemImage: "plus",
+				style: .icon,
+				placement: .topBarTrailing
+			) {
+				_isImporting = true
+			}
+		}
+		.sheet(isPresented: $_isImporting) {
+			FileImporterRepresentableView(
+				allowedContentTypes: [.dylib, .deb],
+				allowsMultipleSelection: true,
+				onDocumentsPicked: { urls in
+					guard !urls.isEmpty else { return }
+					for url in urls {
+						_store(url)
+					}
+					_files = Self.vaultFiles()
+				}
+			)
+			.ignoresSafeArea()
+		}
+		.onAppear { _files = Self.vaultFiles() }
 	}
 }
 
@@ -126,9 +125,9 @@ extension TweakVaultView {
 			Image(systemName: "puzzlepiece.extension")
 				.font(.system(size: 40))
 				.foregroundStyle(.tint)
-			Text("No Tweaks Saved")
+			Text("暂无已保存的插件")
 				.font(.headline)
-			Text("Import the .deb and .dylib tweaks you use most — they'll be one tap away every time you sign.")
+			Text("导入常用的 .deb 或 .dylib 插件后，可在签名时一键注入。")
 				.font(.caption)
 				.foregroundStyle(.secondary)
 				.multilineTextAlignment(.center)

@@ -213,13 +213,15 @@ struct WSOneViewGetButton: View {
 		.animation(.easeInOut(duration: 0.3), value: phase)
 		.onChange(of: autoSignManager.installErrors) { _, errors in
             guard let original = app.id else { return }
-			_installError = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+            let resolved = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+			_installError = resolved
+			if resolved != nil { _tappedGet = false }
 		}
 		.alert(.localized("Install"), isPresented: Binding(
 			get: { _installError != nil },
-			set: { if !$0 { _installError = nil } }
+			set: { if !$0 { _dismissInstallError() } }
 		)) {
-			Button(.localized("OK"), role: .cancel) { _installError = nil }
+			Button(.localized("OK"), role: .cancel) { _dismissInstallError() }
 		} message: {
 			Text(_installError ?? "")
 		}
@@ -249,6 +251,13 @@ struct WSOneViewGetButton: View {
                 _tappedGet = false
             }
         }
+	}
+
+	private func _dismissInstallError() {
+		_installError = nil
+		guard let original = app.id else { return }
+		autoSignManager.clearInstallError(for: AppBundleIdentifierPreferences.shared.identifier(for: original))
+		autoSignManager.clearInstallError(for: original)
 	}
 
 	private func _provenance() -> SourceAppProvenance? {
@@ -388,20 +397,22 @@ struct OneViewInstallView: View {
 				.padding(.bottom, 24)
 			}
 			.background(Color(uiColor: .systemGroupedBackground))
-			.navigationTitle("Install")
+			.navigationTitle(.localized("Install"))
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar {
 				NBToolbarButton(role: .dismiss)
 			}
 			.onChange(of: autoSignManager.installErrors) { _, errors in
                 guard let original = app.id else { return }
-				_installError = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+                let resolved = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+				_installError = resolved
+				if resolved != nil { _tappedGet = false }
 			}
 			.alert(.localized("Install"), isPresented: Binding(
 				get: { _installError != nil },
-				set: { if !$0 { _installError = nil } }
+				set: { if !$0 { _dismissInstallError() } }
 			)) {
-				Button(.localized("OK"), role: .cancel) { _installError = nil }
+				Button(.localized("OK"), role: .cancel) { _dismissInstallError() }
 			} message: {
 				Text(_installError ?? "")
 			}
@@ -458,15 +469,15 @@ extension OneViewInstallView {
 				.buttonStyle(.plain)
 
 				Text(phase == .needsSign
-					? .localized("Downloaded. Turn on Auto-Sign in Settings for one-tap installs.")
-					: .localized("Downloads, signs and installs automatically."))
+					? "已下载。可在「设置 → 自动更新与签名」中开启自动签名实现一键安装。"
+					: "将自动下载、签名并准备安装。")
 					.font(.caption)
 					.foregroundStyle(.secondary)
 
             case .downloading:
                 if let download = _download {
                     DownloadProgressContent(download: download)
-                    Text("After the download it signs and installs automatically.")
+                    Text("下载完成后将自动签名并准备安装。")
                         .font(.caption2).foregroundStyle(.tertiary)
                 }
 
@@ -474,9 +485,9 @@ extension OneViewInstallView {
 				HStack(spacing: 12) {
 					ProgressView()
 					VStack(alignment: .leading, spacing: 3) {
-						Text("Installing…")
+						Text("正在安装…")
 							.font(.subheadline.weight(.semibold))
-						Text("Signing and preparing. You'll be notified when it's ready.")
+						Text("正在签名并准备安装包，完成后将提示安装。")
 							.font(.caption)
 							.foregroundStyle(.secondary)
 					}
@@ -487,10 +498,10 @@ extension OneViewInstallView {
 				Button {
                     if let signed = _newestInstalled { autoSignManager.enqueueInstall(app: signed) }
 				} label: {
-					_prominentButton(title: "Install Now", systemImage: "square.and.arrow.down.fill", color: .accentColor)
+					_prominentButton(title: "立即安装", systemImage: "square.and.arrow.down.fill", color: .accentColor)
 				}
 				.buttonStyle(.plain)
-				Text("Signed and ready. One tap to install.")
+				Text("已签名就绪，轻点即可安装。")
 					.font(.caption)
 					.foregroundStyle(.secondary)
 
@@ -501,7 +512,7 @@ extension OneViewInstallView {
 					_prominentButton(title: "Open", systemImage: "app.badge.fill", color: .green)
 				}
 				.buttonStyle(.plain)
-				Text("Installed on this device.")
+				Text("已安装到此设备。")
 					.font(.caption)
 					.foregroundStyle(.secondary)
 			}
@@ -528,6 +539,13 @@ extension OneViewInstallView {
 			RoundedRectangle(cornerRadius: 15, style: .continuous)
 				.fill(color)
 		)
+	}
+
+	private func _dismissInstallError() {
+		_installError = nil
+		guard let original = app.id else { return }
+		autoSignManager.clearInstallError(for: AppBundleIdentifierPreferences.shared.identifier(for: original))
+		autoSignManager.clearInstallError(for: original)
 	}
 
 	private func _provenance() -> SourceAppProvenance? {

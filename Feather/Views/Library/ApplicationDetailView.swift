@@ -14,8 +14,12 @@ struct ApplicationDetailView: View {
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
     @ObservedObject private var access = SourceAccessManager.shared
+    @ObservedObject private var downloads = DownloadManager.shared
+    @ObservedObject private var checker = AutoUpdateManager.shared
+    @ObservedObject private var retention = InstallPackageRetention.shared
     @State private var signing: AnyApp?
     @State private var installing: AnyApp?
+    @State private var inspectingPackage: AnyApp?
     @State private var replacement: CertificateReplacementRequest?
     @State private var ruleRevision = 0
     @State private var deleting: AppPackageDeletion.Request?
@@ -33,10 +37,33 @@ struct ApplicationDetailView: View {
     private var packages: [any AppInfoPresentable] { application?.packages ?? [] }
     private var currentIdentifier: String { application?.id ?? identifier }
     private var alternatives: [AppUpdate] { updates.candidates[currentIdentifier] ?? [] }
+    private var activeDownload: Download? {
+        downloads.downloads.first { download in
+            packages.contains { $0.uuid == download.targetAppUUID } ||
+            download.sourceProvenance.map {
+                AppBundleIdentifierPreferences.shared.identifier(for: SourceSubscriptionIdentity.bundleIdentifier(from: $0.sourceAppIdentifier)) == currentIdentifier
+            } == true
+        }
+    }
+    private var activeTaskLabel: String? {
+        if let job = signer.currentJob, job.appIdentifier == currentIdentifier {
+            return signer.currentPhase.isEmpty ? "正在处理…" : signer.currentPhase
+        }
+        if access.hasActiveApplication(currentIdentifier) {
+            return "安装处理中…"
+        }
+        if signer.queue.contains(where: { $0.appIdentifier == currentIdentifier }) {
+            return "等待处理…"
+        }
+        return nil
+    }
+    private var isBusy: Bool { activeDownload != nil || activeTaskLabel != nil }
 
     var body: some View {
         let identifier = currentIdentifier
         let status = direct.installedApplications.status(for: identifier)
+        let globalAutoUpdateEnabled = AutoUpdateManager.shared.isAutoUpdateEnabled
+        let isCheckingUpdates = checker.isAutoChecking || updates.isChecking
         Form {
             if let application {
                 Section {
@@ -50,6 +77,25 @@ struct ApplicationDetailView: View {
                         }
                     }
                     Text(identifier).font(.caption).textSelection(.enabled).foregroundStyle(.secondary)
+                    if let activeDownload {
+                        DownloadProgressContent(download: activeDownload, showFileName: true)
+                    } else if let activeTaskLabel {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text(activeTaskLabel).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let signed = application.latestSigned as? Signed, AppOperations.isAllowed(signed) {
+                        let needsPendingInstall = status == .unknown
+                            && retention.hasPendingInstallation(for: signed.uuid)
+                            && !(signed.uuid.map(signer.confirmedInstallUUIDs.contains) ?? false)
+                        let installTitle = (status == .notInstalled || needsPendingInstall) ? "安装应用" : "重新安装"
+                        Button(installTitle) { signer.enqueueInstall(app: signed) }
+                            .disabled(isBusy)
+                    } else if application.latestSigned == nil, AppOperations.isAllowed(application.primary) {
+                        Button("签名并安装") { signer.enqueue(app: application.primary, force: true) }
+                            .disabled(isBusy)
+                    }
                     if status.isInstalled || (status == .unknown && application.latestSigned != nil) {
                         Button("打开应用") { UIApplication.openApp(with: identifier) }
                     }
@@ -59,7 +105,7 @@ struct ApplicationDetailView: View {
                             if let date = cert.expiration { LabeledContent("证书有效期", value: date.formatted(date: .abbreviated, time: .omitted)) }
                             if !AppOperations.isValid(cert) { Label("需重新签名", systemImage: "exclamationmark.circle").foregroundStyle(.orange) }
                         }
-                        Button("更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: [app]) }.disabled(!AppOperations.isAllowed(app))
+                        Button("更换证书并重新签名") { replacement = CertificateReplacementRequest(apps: [app]) }.disabled(!AppOperations.isAllowed(app) || isBusy)
                     }
                     if !AppOperations.isAllowed(application.primary) {
                         Label(AppOperations.sourceStatus(application.primary) ?? "来源不可用", systemImage: "pause.circle").font(.footnote).foregroundStyle(.secondary)
@@ -67,10 +113,11 @@ struct ApplicationDetailView: View {
                     if let error = signer.installErrors[identifier] { Text(error).font(.footnote).foregroundStyle(.orange) }
                 }
                 PersonalActions(app: application.primary, id: identifier)
-                Section("更新设置") {
+                Section {
                     Toggle("自动更新", isOn: Binding(get: { AutoUpdateManager.shared.isAutoUpdateEnabled(for: identifier) }, set: {
                         AutoUpdateManager.shared.setAutoUpdate($0, for: identifier); ruleRevision += 1
                     }))
+                    .disabled(!globalAutoUpdateEnabled)
                     Toggle("暂停版本更新", isOn: Binding(get: { updates.isHeld(for: identifier) }, set: {
                         updates.setHeld($0, for: identifier); ruleRevision += 1
                         Task { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false) }
@@ -87,6 +134,12 @@ struct ApplicationDetailView: View {
                             AutoUpdateManager.shared.updateBadgeFromState()
                         }
                     }
+                } header: {
+                    Text("更新设置")
+                } footer: {
+                    if !globalAutoUpdateEnabled {
+                        Text("全局自动更新已关闭，请在「设置 → 自动更新与签名」中开启。")
+                    }
                 }
                 Section {
                     ForEach(alternatives, id: \.sourceProvenance.sourceVersionID) { candidate in
@@ -100,12 +153,23 @@ struct ApplicationDetailView: View {
                                 Button("使用此版本") {
                                     updates.selectCandidate(candidate, for: identifier)
                                     AppOperations.update(candidate, allowReplacement: true)
-                                }.buttonStyle(.borderless)
+                                }.buttonStyle(.borderless).disabled(isBusy)
                             }
                             if let notes = candidate.whatsNew, !notes.isEmpty { Text(notes).font(.footnote).fixedSize(horizontal: false, vertical: true) }
                         }.padding(.vertical, 5)
                     }
-                    Button("检查其他来源") { Task { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, syncManagedSources: true) } }
+                    Button {
+                        Task { await AutoUpdateManager.shared.checkNow(notifyWhenClean: false, syncManagedSources: true) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(isCheckingUpdates ? "正在检查其他来源…" : "检查其他来源")
+                            if isCheckingUpdates {
+                                Spacer()
+                                ProgressView()
+                            }
+                        }
+                    }
+                    .disabled(isCheckingUpdates)
                 } header: { Text("软件源版本") } footer: { Text("更新从启用源中选择较新版本。同版本优先当前来源，也可以主动选择其他来源或旧版本。") }
                 Section {
                     ForEach(packages, id: \.uuid) { package in packageRow(package, primary: application.primary.uuid == package.uuid) }
@@ -118,6 +182,14 @@ struct ApplicationDetailView: View {
         }
         .navigationTitle(application?.primary.name ?? "应用详情")
         .navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
+        .navigationDestination(isPresented: Binding(
+            get: { inspectingPackage != nil },
+            set: { if !$0 { inspectingPackage = nil } }
+        )) {
+            if let package = inspectingPackage {
+                LibraryInfoView(app: package.base)
+            }
+        }
         .sheet(item: $signing) { SigningView(app: $0.base) }
         .sheet(item: $installing) { InstallPreviewView(app: $0.base, isSharing: $0.archive).presentationDetents([.height(200)]).presentationDragIndicator(.visible) }
         .sheet(item: $replacement) { CertificateReplacementView(apps: $0.apps) }
@@ -135,13 +207,13 @@ struct ApplicationDetailView: View {
             if let date = app.date { Text(date.formatted()).font(.caption2).foregroundStyle(.secondary) }
             if let cert = Storage.shared.getCertificate(from: app) { Text("证书：\(cert.nickname ?? "签名证书")").font(.caption).foregroundStyle(.secondary) }
             HStack(spacing: 18) {
-                NavigationLink("信息") { LibraryInfoView(app: app) }
+                Button("信息") { inspectingPackage = AnyApp(base: app) }
                 Menu("操作") {
-                    Button("重新签名") { signing = AnyApp(base: app) }.disabled(!AppOperations.isAllowed(app))
-                    if app.isSigned { Button("重新安装") { if let signed = app as? Signed { signer.enqueueInstall(app: signed) } }.disabled(!AppOperations.isAllowed(app)) }
-                    else { Button("签名并安装") { signer.enqueue(app: app, force: true) }.disabled(!AppOperations.isAllowed(app)) }
+                    Button("重新签名") { signing = AnyApp(base: app) }.disabled(!AppOperations.isAllowed(app) || isBusy)
+                    if app.isSigned { Button("重新安装") { if let signed = app as? Signed { signer.enqueueInstall(app: signed) } }.disabled(!AppOperations.isAllowed(app) || isBusy) }
+                    else { Button("签名并安装") { signer.enqueue(app: app, force: true) }.disabled(!AppOperations.isAllowed(app) || isBusy) }
                     Button("导出") { installing = AnyApp(base: app, archive: true) }
-                    Button("克隆应用") { signer.cloneApp(app: app) }.disabled(!AppOperations.isAllowed(app))
+                    Button("克隆应用") { signer.cloneApp(app: app) }.disabled(!AppOperations.isAllowed(app) || isBusy)
                     Button("删除本地包", role: .destructive) { deleting = AppPackageDeletion.Request(package: app) }
                 }
             }.font(.subheadline).buttonStyle(.borderless)

@@ -13,44 +13,43 @@ struct ActivityView: View {
 	@StateObject private var log = ActivityLog.shared
 
 	var body: some View {
-		NBNavigationView(.localized("Activity")) {
-			Group {
-				if log.entries.isEmpty {
-					ContentUnavailableCompatView(
-						title: "No Activity Yet",
-						message: "Automatic downloads, installs and renewals will appear here."
-					)
-				} else {
-					List {
-						ForEach(log.entries) { entry in
-							HStack(spacing: 14) {
-								Image(systemName: entry.kind.symbol)
-									.font(.body)
-									.foregroundStyle(_color(for: entry.kind))
-									.frame(width: 30)
+		Group {
+			if log.entries.isEmpty {
+				ContentUnavailableCompatView(
+					title: "No Activity Yet",
+					message: "Automatic downloads, installs and renewals will appear here."
+				)
+			} else {
+				List {
+					ForEach(log.entries) { entry in
+						HStack(spacing: 14) {
+							Image(systemName: entry.kind.symbol)
+								.font(.body)
+								.foregroundStyle(_color(for: entry.kind))
+								.frame(width: 30)
 
-								VStack(alignment: .leading, spacing: 3) {
-									Text(verbatim: "\(entry.kind.title) \(entry.app)")
-										.font(.subheadline.weight(.semibold))
-										.lineLimit(2)
-									HStack(spacing: 4) {
-										Text(entry.date.formatted(.relative(presentation: .named)))
-										if let detail = entry.detail {
-											Text(verbatim: "• \(detail)")
-												.lineLimit(1)
-										}
+							VStack(alignment: .leading, spacing: 3) {
+								Text(verbatim: "\(entry.kind.title) \(entry.app)")
+									.font(.subheadline.weight(.semibold))
+									.lineLimit(2)
+								HStack(spacing: 4) {
+									Text(entry.date.formatted(.relative(presentation: .named)))
+									if let detail = entry.detail {
+										Text(verbatim: "• \(detail)")
+											.lineLimit(1)
 									}
-									.font(.caption)
-									.foregroundStyle(.secondary)
 								}
+								.font(.caption)
+								.foregroundStyle(.secondary)
 							}
-							.padding(.vertical, 2)
 						}
+						.padding(.vertical, 2)
 					}
 				}
 			}
 		}
 		.navigationTitle(.localized("Activity"))
+		.navigationBarTitleDisplayMode(.inline)
 	}
 
 	private func _color(for kind: ActivityEntry.Kind) -> Color {

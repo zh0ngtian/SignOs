@@ -11,6 +11,21 @@ import IDeviceSwift
 import OSLog
 
 // MARK: - View
+private final class ServerInstallerHolder: ObservableObject {
+	let installer: ServerInstaller?
+	let initError: String?
+
+	init(app: AppInfoPresentable, viewModel: InstallerStatusViewModel) {
+		do {
+			self.installer = try ServerInstaller(app: app, viewModel: viewModel)
+			self.initError = nil
+		} catch {
+			self.installer = nil
+			self.initError = error.localizedDescription
+		}
+	}
+}
+
 struct InstallPreviewView: View {
 	@Environment(\.dismiss) var dismiss
 
@@ -21,9 +36,12 @@ struct InstallPreviewView: View {
 	
 	var app: AppInfoPresentable
 	@StateObject var viewModel: InstallerStatusViewModel
-	@StateObject var installer: ServerInstaller
+	@StateObject private var installerHolder: ServerInstallerHolder
 	
 	@State var isSharing: Bool
+
+	private var installer: ServerInstaller? { installerHolder.installer }
+	private var installerInitError: String? { installerHolder.initError }
 	
 	init(app: AppInfoPresentable, isSharing: Bool = false) {
 		self.app = app
@@ -31,7 +49,7 @@ struct InstallPreviewView: View {
 		let viewModel = InstallerStatusViewModel(isIdevice: UserDefaults.standard.integer(forKey: "Feather.installationMethod") != 0)
 		self._viewModel = StateObject(wrappedValue: viewModel)
 		self._browserSession = StateObject(wrappedValue: InstallationBrowserSession(viewModel: viewModel))
-		self._installer = StateObject(wrappedValue: try! ServerInstaller(app: app, viewModel: viewModel))
+		self._installerHolder = StateObject(wrappedValue: ServerInstallerHolder(app: app, viewModel: viewModel))
 	}
 	
 	// MARK: Body
@@ -54,13 +72,17 @@ struct InstallPreviewView: View {
 		.cornerRadius(cornerRadius)
 		.padding()
 		.sheet(isPresented: $browserSession.isPresented) {
-			SafariRepresentableView(url: installer.pageEndpoint).ignoresSafeArea()
+			if let endpoint = installer?.pageEndpoint {
+				SafariRepresentableView(url: endpoint).ignoresSafeArea()
+			}
 		}
 		.onReceive(viewModel.$status) { newStatus in
 			if _installationMethod == 0 {
-				if case .ready = newStatus {
+				if case .ready = newStatus, let installer {
 					if _serverMethod == 0 {
-						UIApplication.shared.open(URL(string: installer.iTunesLink)!)
+						if let url = URL(string: installer.iTunesLink) {
+							UIApplication.shared.open(url)
+						}
 					} else if _serverMethod == 1 {
 						browserSession.present()
 					}
@@ -111,6 +133,14 @@ struct InstallPreviewView: View {
 				}
 				.padding()
 				.compatTransition()
+			} else if case .broken = viewModel.status {
+				Button {
+					dismiss()
+				} label: {
+					NBButton(.localized("Close"), systemImage: "", style: .text)
+				}
+				.padding()
+				.compatTransition()
 			}
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -118,11 +148,29 @@ struct InstallPreviewView: View {
 	}
 	
 	private func _install() {
-        guard isSharing || AppOperations.isAllowed(app) else { AppOperations.showError("来源已禁用，请先启用软件源。"); return }
+        guard isSharing || AppOperations.isAllowed(app) else {
+			UIAlertController.showAlertWithOk(
+				title: "无法继续",
+				message: "来源已禁用，请先启用软件源。",
+				action: { dismiss() }
+			)
+			return
+		}
 		guard isSharing || app.identifier != Bundle.main.bundleIdentifier! || _installationMethod != 0 else {
 			UIAlertController.showAlertWithOk(
 				title: .localized("Install"),
-				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name)
+				message: .localized("You cannot update ‘%@‘ with itself, please use an alternative tool to update it.", arguments: Bundle.main.name),
+				action: { dismiss() }
+			)
+			return
+		}
+		if !isSharing && _installationMethod == 0 && !PersonalSigning.shared.requiresDirect(app.uuid) && installer == nil {
+			let message = installerInitError ?? "无法启动本地安装服务，请重试。"
+			viewModel.status = .broken(NSError(domain: "SignOs.Install", code: 1, userInfo: [NSLocalizedDescriptionKey: message]))
+			UIAlertController.showAlertWithOk(
+				title: .localized("Install"),
+				message: message,
+				action: { dismiss() }
 			)
 			return
 		}
@@ -148,7 +196,7 @@ struct InstallPreviewView: View {
                         }
                     } else if await _installationMethod == 0 {
 						await MainActor.run {
-							installer.packageUrl = packageUrl
+							installer?.packageUrl = packageUrl
 							viewModel.status = .ready
 						}
 						

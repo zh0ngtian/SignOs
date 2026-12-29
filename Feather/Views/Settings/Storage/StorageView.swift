@@ -30,61 +30,61 @@ struct StorageView: View {
     private enum CleanupAction { case superseded, duplicates, archives }
 
     var body: some View {
-        NBNavigationView(.localized("Storage")) {
-            Form {
-                NBSection(.localized("Usage")) {
-                    ForEach(Category.allCases, id: \.self) { category in
-                        HStack {
-                            Label(String.localized(category.rawValue), systemImage: _icon(for: category))
-                            Spacer()
-                            Text(verbatim: (_sizes[category] ?? 0).formattedByteCount)
-                                .font(.footnote.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
+        Form {
+            NBSection(.localized("Usage")) {
+                ForEach(Category.allCases, id: \.self) { category in
                     HStack {
-                        Text(.localized("Total")).font(.body.weight(.semibold))
+                        Label(String.localized(category.rawValue), systemImage: _icon(for: category))
                         Spacer()
-                        Text(verbatim: Category.allCases.reduce(Int64(0)) { $0 + (_sizes[$1] ?? 0) }.formattedByteCount)
-                            .font(.footnote.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.tint)
+                        Text(verbatim: (_sizes[category] ?? 0).formattedByteCount)
+                            .font(.footnote.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                } footer: {
-                    Text("旧副本按签名时间判断，保留最新可用签名包。重复导入仅清理已有同版本签名副本的包。")
                 }
-
-                NBSection(.localized("Cleanup")) {
-                    Button { _requestCleanup(.superseded) } label: {
-                        Label(.localized("Remove Superseded Copies"), systemImage: "arrow.3.trianglepath")
-                    }
-                    .accessibilityIdentifier("storage-clean-superseded")
-
-                    Button { _requestCleanup(.duplicates) } label: {
-                        Label(.localized("Remove Imported Duplicates"), systemImage: "square.stack.3d.up.slash")
-                    }
-                    .accessibilityIdentifier("storage-clean-duplicates")
-
-                    Button { _requestCleanup(.archives) } label: {
-                        Label(.localized("Clear Archives"), systemImage: "archivebox")
-                    }
-                    .accessibilityIdentifier("storage-clear-archives")
-                } footer: {
-                    Text("保留禁用来源、正在处理及等待安装结果的应用包。清空归档仅删除导出的 IPA 文件，不删除应用包或证书。")
+                HStack {
+                    Text(.localized("Total")).font(.body.weight(.semibold))
+                    Spacer()
+                    Text(verbatim: Category.allCases.reduce(Int64(0)) { $0 + (_sizes[$1] ?? 0) }.formattedByteCount)
+                        .font(.footnote.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.tint)
                 }
-                .disabled(_isCleaning)
+            } footer: {
+                Text("旧副本按签名时间判断，保留最新可用签名包。重复导入仅清理已有同版本签名副本的包。")
+            }
 
-                if _isCleaning {
-                    Section { ProgressView("正在清理…") }
+            NBSection(.localized("Cleanup")) {
+                Button { _requestCleanup(.superseded) } label: {
+                    Label(.localized("Remove Superseded Copies"), systemImage: "arrow.3.trianglepath")
                 }
-                if let message = _cleanedMessage {
-                    Section {
-                        Text(message).font(.footnote).foregroundStyle(.secondary)
-                            .accessibilityIdentifier("storage-cleanup-result")
-                    }
+                .accessibilityIdentifier("storage-clean-superseded")
+
+                Button { _requestCleanup(.duplicates) } label: {
+                    Label(.localized("Remove Imported Duplicates"), systemImage: "square.stack.3d.up.slash")
+                }
+                .accessibilityIdentifier("storage-clean-duplicates")
+
+                Button { _requestCleanup(.archives) } label: {
+                    Label(.localized("Clear Archives"), systemImage: "archivebox")
+                }
+                .accessibilityIdentifier("storage-clear-archives")
+            } footer: {
+                Text("保留禁用来源、正在处理及等待安装结果的应用包。清空归档仅删除导出的 IPA 文件，不删除应用包或证书。")
+            }
+            .disabled(_isCleaning)
+
+            if _isCleaning {
+                Section { ProgressView("正在清理…") }
+            }
+            if let message = _cleanedMessage {
+                Section {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("storage-cleanup-result")
                 }
             }
-            .refreshable { await _refreshSizes() }
         }
+        .navigationTitle(.localized("Storage"))
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await _refreshSizes() }
         .task { await _refreshSizes() }
         .alert("确认清理", isPresented: $_showConfirmation) {
             Button("清理", role: .destructive) { _performCleanup(_pendingAction) }
