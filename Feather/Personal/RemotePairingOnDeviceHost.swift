@@ -4,6 +4,26 @@ import UserNotifications
 
 @MainActor
 final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
+    enum Mode: Equatable {
+        case saveToSignOs
+        case exportOnly(hostName: String = RemotePairingOnDevicePolicy.exportHostName)
+
+        var hostName: String {
+            switch self {
+            case .saveToSignOs:
+                return RemotePairingOnDevicePolicy.defaultHostName
+            case .exportOnly(let hostName):
+                let trimmed = hostName.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? RemotePairingOnDevicePolicy.exportHostName : trimmed
+            }
+        }
+
+        var savesToKeychain: Bool {
+            if case .saveToSignOs = self { return true }
+            return false
+        }
+    }
+
     enum Phase: Equatable {
         case idle
         case starting
@@ -21,6 +41,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var retryHint: String?
     @Published private(set) var notificationStatus: UNAuthorizationStatus = .notDetermined
+    @Published private(set) var exportedPairData: Data?
 
     var isActive: Bool {
         switch phase {
@@ -35,6 +56,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var currentSessionID: String?
+    private var currentMode: Mode = .saveToSignOs
     private var currentHostName = RemotePairingOnDevicePolicy.defaultHostName
     private var currentPort = 0
     private var isAdvertising = false
@@ -47,13 +69,16 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
         notificationStatus = settings.authorizationStatus
     }
 
-    func start(hostName: String = RemotePairingOnDevicePolicy.defaultHostName) async {
+    func start(mode: Mode = .saveToSignOs) async {
         await stopRuntime(resetPhase: false)
 
+        let hostName = mode.hostName
+        currentMode = mode
         currentHostName = hostName
         currentPort = 0
         isAdvertising = false
         retryHint = nil
+        exportedPairData = nil
         lastHandledPinGeneration = 0
         lastHandledErrorGeneration = 0
         phase = .starting
@@ -89,6 +114,8 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
     }
 
     func cleanupAfterDismiss() async {
+        exportedPairData = nil
+        RemotePairingExport.cleanupAll()
         if isActive {
             await stopRuntime(resetPhase: true)
         } else {
@@ -218,7 +245,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
                     deliveredPinNotificationIDs.append(pinNotifID)
                     postLocalNotification(
                         id: pinNotifID,
-                        title: "SignOs 配对码：\(formatted)",
+                        title: "\(currentHostName) 配对码：\(formatted)",
                         body: "请在系统「设置」中输入 \(pin) 完成本机配对。"
                     )
                     if UIApplication.shared.applicationState == .active {
@@ -241,26 +268,44 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
             RemotePairingInstallation.shared.isPairingOnDevice = false
             _ = try? await PersonalBridge.request("rpPairHostStop", [:])
             do {
-                try await RemotePairingInstallation.shared.saveOnDevicePairing(
-                    pairData,
-                    deviceName: reply.peerName
-                )
+                if currentMode.savesToKeychain {
+                    try await RemotePairingInstallation.shared.saveOnDevicePairing(
+                        pairData,
+                        deviceName: reply.peerName
+                    )
+                } else {
+                    _ = try await PersonalBridge.request(
+                        "validateRemotePair",
+                        ["pair": pairData.base64EncodedString()]
+                    )
+                    exportedPairData = pairData
+                }
                 endKeepAlive()
                 pollTask = nil
                 phase = .succeeded(deviceName: reply.peerName, model: reply.peerModel)
                 if UIApplication.shared.applicationState == .active {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
-                } else {
+                } else if currentMode.savesToKeychain {
                     postLocalNotification(
                         id: Self.statusNotificationPrefix + UUID().uuidString,
                         title: "SignOs 本机配对成功",
                         body: "已保存设备配对文件，轻点返回 SignOs 即可使用。"
                     )
+                } else {
+                    postLocalNotification(
+                        id: Self.statusNotificationPrefix + UUID().uuidString,
+                        title: "独立配对成功，可导出文件",
+                        body: "未覆盖 SignOs 当前配对，轻点返回 SignOs 导出 pairing.plist。"
+                    )
                 }
             } catch {
                 endKeepAlive()
                 pollTask = nil
-                phase = .failed("配对文件保存失败：\(error.localizedDescription)")
+                phase = .failed(
+                    currentMode.savesToKeychain
+                        ? "配对文件保存失败：\(error.localizedDescription)"
+                        : "配对文件校验失败：\(error.localizedDescription)"
+                )
             }
 
         case "timeout", "failed":
@@ -286,6 +331,7 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
         _ = try? await PersonalBridge.request("rpPairHostStop", [:])
         if resetPhase {
             retryHint = nil
+            exportedPairData = nil
             phase = .idle
         }
     }

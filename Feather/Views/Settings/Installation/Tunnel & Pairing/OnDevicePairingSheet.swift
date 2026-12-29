@@ -13,8 +13,31 @@ struct OnDevicePairingSheet: View {
 	@StateObject private var host = RemotePairingOnDeviceHost()
 	@State private var copiedPin = false
 	@State private var shortcutHint = ""
+	@State private var hasExported = false
+	@State private var exportFeedback = ""
+	@State private var exportFailed = false
+	@State private var confirmingDiscard = false
 
+	let mode: RemotePairingOnDeviceHost.Mode
 	let onConnectAfterSuccess: () -> Void
+
+	init(
+		mode: RemotePairingOnDeviceHost.Mode = .saveToSignOs,
+		onConnectAfterSuccess: @escaping () -> Void = {}
+	) {
+		self.mode = mode
+		self.onConnectAfterSuccess = onConnectAfterSuccess
+	}
+
+	private var hostName: String {
+		mode.hostName
+	}
+
+	private var hasUnexportedResult: Bool {
+		guard !mode.savesToKeychain, !hasExported else { return false }
+		if case .succeeded = host.phase { return host.exportedPairData != nil }
+		return false
+	}
 
 	private var currentStep: Int {
 		switch host.phase {
@@ -35,11 +58,20 @@ struct OnDevicePairingSheet: View {
 				VStack(spacing: 16) {
 					statusCard
 
+					if !mode.savesToKeychain && host.isActive {
+						calloutCard(
+							icon: "square.and.arrow.up.on.square",
+							tint: .accentColor,
+							title: "独立配对模式",
+							message: "本次生成的配对文件仅用于导出给本机其他工具（如 OpenMinis），不会覆盖或断开 SignOs 当前配对。"
+						)
+					}
+
 					if let retryHint = host.retryHint, host.isActive {
 						calloutCard(
 							icon: "arrow.clockwise.circle.fill",
 							tint: .orange,
-							title: "请重新选择「SignOs」",
+							title: "请重新选择「\(hostName)」",
 							message: retryHint
 						)
 					}
@@ -50,7 +82,7 @@ struct OnDevicePairingSheet: View {
 								icon: "bell.slash.fill",
 								tint: .secondary,
 								title: "通知权限未开启",
-								message: "在系统「设置」中点选「SignOs」后，可切回本页查看并复制 6 位配对码；也可开启通知以直接通过顶部横幅显示。"
+								message: "在系统「设置」中点选「\(hostName)」后，可切回本页查看并复制 6 位配对码；也可开启通知以直接通过顶部横幅显示。"
 							)
 							Button("前往开启 SignOs 通知") {
 								if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
@@ -70,7 +102,7 @@ struct OnDevicePairingSheet: View {
 				.padding(.vertical, 20)
 			}
 			.background(Color(uiColor: .systemGroupedBackground))
-			.navigationTitle("本机免电脑配对")
+			.navigationTitle(mode.savesToKeychain ? "本机免电脑配对" : "新建独立配对并导出")
 			.navigationBarTitleDisplayMode(.inline)
 			.toolbar {
 				ToolbarItem(placement: .cancellationAction) {
@@ -87,19 +119,33 @@ struct OnDevicePairingSheet: View {
 				}
 				ToolbarItem(placement: .confirmationAction) {
 					if case .succeeded = host.phase {
-						Button("完成") {
-							dismiss()
+						Button(hasUnexportedResult ? "关闭" : "完成") {
+							if hasUnexportedResult {
+								confirmingDiscard = true
+							} else {
+								dismiss()
+							}
 						}
 					}
 				}
+			}
+			.confirmationDialog(
+				"尚未导出本次生成的配对文件，关闭后临时数据将被清除。",
+				isPresented: $confirmingDiscard,
+				titleVisibility: .visible
+			) {
+				Button("放弃并关闭", role: .destructive) {
+					dismiss()
+				}
+				Button("继续导出", role: .cancel) {}
 			}
 			.safeAreaInset(edge: .bottom) {
 				bottomActions
 			}
 		}
-		.interactiveDismissDisabled(host.isActive)
+		.interactiveDismissDisabled(host.isActive || hasUnexportedResult)
 		.task {
-			await host.start()
+			await host.start(mode: mode)
 		}
 		.onChange(of: scenePhase) { _, phase in
 			if phase == .active {
@@ -199,27 +245,50 @@ struct OnDevicePairingSheet: View {
 					.foregroundStyle(.green)
 					.padding(.top, 4)
 
-				Text("本机配对完成")
-					.font(.title3.weight(.semibold))
+				if mode.savesToKeychain {
+					Text("本机配对完成")
+						.font(.title3.weight(.semibold))
 
-				Text(
-					deviceName.map { "已将「\($0)」的 Remote Pairing 配对文件安全保存到本机钥匙串。" }
-						?? "已将 Remote Pairing 配对文件安全保存到本机钥匙串。"
-				)
-				.font(.subheadline)
-				.foregroundStyle(.secondary)
-				.multilineTextAlignment(.center)
+					Text(
+						deviceName.map { "已将「\($0)」的 Remote Pairing 配对文件安全保存到本机钥匙串。" }
+							?? "已将 Remote Pairing 配对文件安全保存到本机钥匙串。"
+					)
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
 
-				if remote.connected {
-					Label("Remote Pairing 隧道已自动连通", systemImage: "bolt.horizontal.circle.fill")
-						.font(.footnote.weight(.medium))
-						.foregroundStyle(.green)
-						.padding(.top, 2)
+					if remote.connected {
+						Label("Remote Pairing 隧道已自动连通", systemImage: "bolt.horizontal.circle.fill")
+							.font(.footnote.weight(.medium))
+							.foregroundStyle(.green)
+							.padding(.top, 2)
+					} else {
+						Text("开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮即可建立隧道。")
+							.font(.footnote)
+							.foregroundStyle(.secondary)
+							.multilineTextAlignment(.center)
+					}
 				} else {
-					Text("开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮即可建立隧道。")
-						.font(.footnote)
-						.foregroundStyle(.secondary)
-						.multilineTextAlignment(.center)
+					Text("独立配对完成")
+						.font(.title3.weight(.semibold))
+
+					Text(
+						deviceName.map { "已为「\($0)」生成独立的 Remote Pairing 配对文件，未修改 SignOs 当前配对。请立即导出到「文件」App（如“我的 iPhone → Minis”），关闭此页后临时数据将自动清除。" }
+							?? "已生成独立的 Remote Pairing 配对文件，未修改 SignOs 当前配对。请立即导出到「文件」App，关闭此页后临时数据将自动清除。"
+					)
+					.font(.subheadline)
+					.foregroundStyle(.secondary)
+					.multilineTextAlignment(.center)
+
+					if !exportFeedback.isEmpty {
+						Label(
+							exportFeedback,
+							systemImage: exportFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+						)
+						.font(.footnote.weight(.medium))
+						.foregroundStyle(exportFailed ? Color.orange : Color.green)
+						.padding(.top, 2)
+					}
 				}
 
 			case .failed(let message):
@@ -253,14 +322,16 @@ struct OnDevicePairingSheet: View {
 
 			stepRow(
 				number: 1,
-				title: "在「开发者模式」中选择「Pair with SignOs」",
-				detail: "点击下方「打开『开发者模式』」（或前往「设置 → 隐私与安全 → 开发者模式」），确保已开启开发者模式，在「其他设备」中轻点「Pair with SignOs」并点「配对」。"
+				title: "在「开发者模式」中选择「Pair with \(hostName)」",
+				detail: "点击下方「打开『开发者模式』」（或前往「设置 → 隐私与安全 → 开发者模式」），确保已开启开发者模式，在「其他设备」中轻点「Pair with \(hostName)」并点「配对」。"
 			)
 			Divider()
 			stepRow(
 				number: 2,
 				title: "先输锁屏密码，再输 6 位配对码",
-				detail: "系统会先验证你的 iPhone 锁屏密码；通过后顶部会弹出 SignOs 的 6 位配对码通知，再输入这 6 位数字即可自动保存。"
+				detail: mode.savesToKeychain
+					? "系统会先验证你的 iPhone 锁屏密码；通过后顶部会弹出 \(hostName) 的 6 位配对码通知，再输入这 6 位数字即可自动保存。"
+					: "系统会先验证你的 iPhone 锁屏密码；通过后顶部会弹出 \(hostName) 的 6 位配对码通知，输入完成后切回 SignOs 导出 pairing.plist。"
 			)
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
@@ -351,7 +422,7 @@ struct OnDevicePairingSheet: View {
 
 				Text(
 					shortcutHint.isEmpty
-						? "通过「\(HotspotLink.name)」直达「设置 → 隐私与安全 → 开发者模式」；若尚未更新或未安装该快捷指令，请手动前往并选择「Pair with SignOs」。"
+						? "通过「\(HotspotLink.name)」直达「设置 → 隐私与安全 → 开发者模式」；若尚未更新或未安装该快捷指令，请手动前往并选择「Pair with \(hostName)」。"
 						: shortcutHint
 				)
 				.font(.caption)
@@ -359,7 +430,26 @@ struct OnDevicePairingSheet: View {
 				.multilineTextAlignment(.center)
 
 			case .succeeded:
-				if remote.connected {
+				if !mode.savesToKeychain {
+					Button {
+						exportGeneratedPair()
+					} label: {
+						Label(
+							hasExported ? "再次导出配对文件（pairing.plist）" : "导出配对文件（pairing.plist）",
+							systemImage: "square.and.arrow.up"
+						)
+						.font(.body.weight(.semibold))
+						.frame(maxWidth: .infinity)
+						.padding(.vertical, 6)
+					}
+					.buttonStyle(.borderedProminent)
+					.disabled(host.exportedPairData == nil)
+
+					Text("配对文件含设备私钥，仅限本机受信任工具使用，切勿发给他人。")
+						.font(.caption)
+						.foregroundStyle(.secondary)
+						.multilineTextAlignment(.center)
+				} else if remote.connected {
 					Button {
 						dismiss()
 					} label: {
@@ -390,7 +480,7 @@ struct OnDevicePairingSheet: View {
 
 			case .failed:
 				Button {
-					Task { await host.start() }
+					Task { await host.start(mode: mode) }
 				} label: {
 					Label("重新开始本机配对", systemImage: "arrow.clockwise")
 						.font(.body.weight(.semibold))
@@ -426,6 +516,28 @@ struct OnDevicePairingSheet: View {
 			UIActivityViewController.show(activityItems: [url])
 		} catch {
 			shortcutHint = error.localizedDescription
+		}
+	}
+
+	private func exportGeneratedPair() {
+		guard let data = host.exportedPairData else {
+			exportFailed = true
+			exportFeedback = "未找到可导出的配对数据，请重新配对。"
+			return
+		}
+		exportFailed = false
+		exportFeedback = ""
+		do {
+			try RemotePairingInstallation.presentPairExportSheet(for: data) { completed in
+				if completed {
+					hasExported = true
+					exportFailed = false
+					exportFeedback = "已导出 pairing.plist"
+				}
+			}
+		} catch {
+			exportFailed = true
+			exportFeedback = "导出失败：\(error.localizedDescription)"
 		}
 	}
 }

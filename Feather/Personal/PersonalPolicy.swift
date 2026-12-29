@@ -82,6 +82,8 @@ enum RemotePairingOnDevicePolicy {
     static let bonjourServiceType = "_remotepairing-pairable-host._tcp."
     static let bonjourDomain = "local."
     static let defaultHostName = "SignOs"
+    static let exportHostName = "SignOs Export"
+    static let defaultExportFileName = "pairing.plist"
     static let developerModePrefsURL = "prefs:root=Privacy&path=DeveloperModeController"
 
     static func isSupported(majorVersion: Int) -> Bool {
@@ -100,6 +102,61 @@ enum RemotePairingOnDevicePolicy {
             return "尚未配对。可直接点击下方「本机免电脑配对」，或导入已有配对文件。"
         }
         return "尚未导入配对文件。请先在下方导入 Remote Pairing 配对文件，再开启回环 VPN 连接。"
+    }
+}
+
+enum RemotePairingExport {
+    static let directoryName = "RemotePairingExport"
+
+    static func sanitizedFileName(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let lastComponent = (trimmed as NSString).lastPathComponent
+        let cleaned = lastComponent
+            .replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+        guard !cleaned.isEmpty else { return RemotePairingOnDevicePolicy.defaultExportFileName }
+        return cleaned.lowercased().hasSuffix(".plist") ? cleaned : cleaned + ".plist"
+    }
+
+    static func writeTemporaryFile(
+        _ bytes: Data,
+        fileName: String = RemotePairingOnDevicePolicy.defaultExportFileName,
+        baseDirectory: URL = FileManager.default.temporaryDirectory
+    ) throws -> URL {
+        guard !bytes.isEmpty else {
+            throw PersonalFailure("配对文件为空，无法导出。")
+        }
+        let files = FileManager.default
+        let root = baseDirectory.appendingPathComponent(directoryName, isDirectory: true)
+        let sessionDir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(
+            at: sessionDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        let url = sessionDir.appendingPathComponent(sanitizedFileName(fileName))
+        try bytes.write(to: url, options: .atomic)
+        try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return url
+    }
+
+    static func cleanup(
+        fileURL: URL,
+        baseDirectory: URL = FileManager.default.temporaryDirectory
+    ) {
+        let rootPath = baseDirectory
+            .appendingPathComponent(directoryName, isDirectory: true)
+            .resolvingSymlinksInPath()
+            .path
+        let parent = fileURL.deletingLastPathComponent()
+        let parentPath = parent.resolvingSymlinksInPath().path
+        guard parentPath.hasPrefix(rootPath + "/") else { return }
+        try? FileManager.default.removeItem(at: parent)
+    }
+
+    static func cleanupAll(baseDirectory: URL = FileManager.default.temporaryDirectory) {
+        let root = baseDirectory.appendingPathComponent(directoryName, isDirectory: true)
+        try? FileManager.default.removeItem(at: root)
     }
 }
 

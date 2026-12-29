@@ -146,6 +146,54 @@ final class RemotePairingInstallation: ObservableObject {
         return data
     }
 
+    static func presentPairExportSheet(
+        for pairData: Data,
+        fileName: String = RemotePairingOnDevicePolicy.defaultExportFileName,
+        onComplete: ((Bool) -> Void)? = nil
+    ) throws {
+        guard let presenter = topViewController() else {
+            throw PersonalFailure("当前无法打开系统分享界面，请稍后重试。")
+        }
+        let tempURL = try RemotePairingExport.writeTemporaryFile(pairData, fileName: fileName)
+        let controller = UIActivityViewController(activityItems: [tempURL], applicationActivities: nil)
+        controller.completionWithItemsHandler = { activityType, completed, _, _ in
+            if activityType == .airDrop {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+                    RemotePairingExport.cleanup(fileURL: tempURL)
+                }
+            } else {
+                RemotePairingExport.cleanup(fileURL: tempURL)
+            }
+            Task { @MainActor in
+                onComplete?(completed)
+            }
+        }
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(
+                x: presenter.view.bounds.midX,
+                y: presenter.view.bounds.midY,
+                width: 0,
+                height: 0
+            )
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(controller, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes
+            .first(where: { $0.activationState == .foregroundActive })?
+            .windows.first(where: \.isKeyWindow)
+            ?? scenes.flatMap(\.windows).first(where: \.isKeyWindow)
+        var cursor = window?.rootViewController
+        while let presented = cursor?.presentedViewController {
+            cursor = presented
+        }
+        return cursor
+    }
+
     func importPairCopy(_ url: URL) async throws {
         let bytes = try await Task.detached(priority: .userInitiated) {
             try LockdownImport.readPickerCopy(url)

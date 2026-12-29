@@ -34,8 +34,60 @@ import Foundation
         precondition(!files.fileExists(atPath: copy.path))
     }
 
+    private static func checkRemotePairingExport() throws {
+        let files = FileManager.default
+        let base = files.temporaryDirectory.appendingPathComponent("ExportTest-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: base) }
+
+        precondition(RemotePairingOnDevicePolicy.exportHostName == "SignOs Export")
+        precondition(RemotePairingOnDevicePolicy.defaultExportFileName == "pairing.plist")
+        precondition(RemotePairingExport.sanitizedFileName(nil) == "pairing.plist")
+        precondition(RemotePairingExport.sanitizedFileName("   ") == "pairing.plist")
+        precondition(RemotePairingExport.sanitizedFileName("openminis") == "openminis.plist")
+        precondition(RemotePairingExport.sanitizedFileName("custom.plist") == "custom.plist")
+        precondition(RemotePairingExport.sanitizedFileName("../evil/sub:name") == "sub-name.plist")
+        precondition(RemotePairingExport.sanitizedFileName("...") == "pairing.plist")
+
+        do {
+            _ = try RemotePairingExport.writeTemporaryFile(Data(), baseDirectory: base)
+            preconditionFailure("Empty pairing data must fail to export")
+        } catch let failure as PersonalFailure {
+            precondition(failure.localizedDescription.contains("为空"))
+        }
+
+        let payload = Data("remote-pairing-bytes".utf8)
+        let firstURL = try RemotePairingExport.writeTemporaryFile(payload, baseDirectory: base)
+        let secondURL = try RemotePairingExport.writeTemporaryFile(payload, fileName: "openminis", baseDirectory: base)
+        precondition(firstURL.lastPathComponent == "pairing.plist")
+        precondition(secondURL.lastPathComponent == "openminis.plist")
+        precondition(firstURL.deletingLastPathComponent() != secondURL.deletingLastPathComponent())
+        let firstData = try Data(contentsOf: firstURL)
+        let secondData = try Data(contentsOf: secondURL)
+        precondition(firstData == payload)
+        precondition(secondData == payload)
+        let attrs = try files.attributesOfItem(atPath: firstURL.path)
+        precondition((attrs[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
+        // Cleaning one export session must not disturb another concurrent export session.
+        RemotePairingExport.cleanup(fileURL: firstURL, baseDirectory: base)
+        precondition(!files.fileExists(atPath: firstURL.deletingLastPathComponent().path))
+        precondition(files.fileExists(atPath: secondURL.path))
+
+        // Cleaning outside RemotePairingExport root must be ignored.
+        let outside = base.appendingPathComponent("keep.plist")
+        try payload.write(to: outside)
+        RemotePairingExport.cleanup(fileURL: outside, baseDirectory: base)
+        precondition(files.fileExists(atPath: outside.path))
+
+        RemotePairingExport.cleanupAll(baseDirectory: base)
+        precondition(!files.fileExists(atPath: secondURL.path))
+        precondition(files.fileExists(atPath: outside.path))
+    }
+
     static func main() throws {
         try checkPickerCopies()
+        try checkRemotePairingExport()
         let now = Date(timeIntervalSince1970: 2_000_000_000)
         let grants: [String: Any] = [
             "com.apple.developer.team-identifier": "TEAM",

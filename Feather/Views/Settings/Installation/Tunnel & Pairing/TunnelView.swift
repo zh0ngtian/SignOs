@@ -11,12 +11,14 @@ struct TunnelView: View {
 	private enum ActiveSheet: Identifiable {
 		case importPairing
 		case onDevicePairing
+		case exportNewPairing
 		var id: Self { self }
 	}
 
 	@ObservedObject private var remote = RemotePairingInstallation.shared
 	@State private var activeSheet: ActiveSheet?
 	@State private var showingImportResult = false
+	@State private var isExportingCurrentPair = false
 	@State private var isRemovingPair = false
 	@State private var isLocalDevVpnAvailable = false
 	@State private var info = ""
@@ -63,9 +65,11 @@ struct TunnelView: View {
 						}
 						.ignoresSafeArea()
 					case .onDevicePairing:
-						OnDevicePairingSheet {
+						OnDevicePairingSheet(mode: .saveToSignOs) {
 							reconnectNow()
 						}
+					case .exportNewPairing:
+						OnDevicePairingSheet(mode: .exportOnly())
 					}
 				}
 				.alert("Remote Pairing 配对文件", isPresented: $showingImportResult) {
@@ -143,6 +147,30 @@ struct TunnelView: View {
 					}
 					.disabled(remote.busy || working)
 				}
+				if supportsOnDevicePairing {
+					Button("新建独立配对并导出", systemImage: "square.and.arrow.up.on.square") {
+						activeSheet = .exportNewPairing
+					}
+					.disabled(remote.busy || working)
+				}
+				if remote.hasImportedPair {
+					Button("导出当前配对文件", systemImage: "square.and.arrow.up") {
+						isExportingCurrentPair = true
+					}
+					.disabled(remote.busy || working)
+					.confirmationDialog(
+						supportsOnDevicePairing
+							? "配对文件包含本机私钥，仅限本机受信任工具使用，切勿发给他人。建议优先使用「新建独立配对并导出」，避免与其他工具共用同一配对记录。"
+							: "配对文件包含本机私钥，仅限本机受信任工具使用，切勿发给他人。",
+						isPresented: $isExportingCurrentPair,
+						titleVisibility: .visible
+					) {
+						Button("导出 pairing.plist") {
+							exportCurrentPair()
+						}
+						Button("取消", role: .cancel) {}
+					}
+				}
 				RemotePairingGuide(supportsOnDevicePairing: supportsOnDevicePairing)
 				if remote.hasImportedPair {
 					Button("移除 Remote Pairing 配对文件", systemImage: "trash", role: .destructive) {
@@ -163,7 +191,7 @@ struct TunnelView: View {
 			} header: {
 				Text("Remote Pairing 配对")
 			} footer: {
-				Text("此配对文件用于本地回环（Remote Pairing）下的应用安装、状态查询与个人签名，与「免 VPN 直连」使用的传统 Lockdown 配对文件独立存储、互不覆盖。")
+				Text("此配对文件用于本地回环（Remote Pairing）下的应用安装、状态查询与个人签名，与「免 VPN 直连」使用的传统 Lockdown 配对文件独立存储、互不覆盖。如需给 OpenMinis 等本机工具提供配对文件，可使用「新建独立配对并导出」保存到「文件」App，不会影响 SignOs 自身配对。")
 			}
 
 			Section {
@@ -223,6 +251,20 @@ struct TunnelView: View {
 			UIActivityViewController.show(activityItems: [url])
 		} catch {
 			info = error.localizedDescription
+		}
+	}
+
+	private func exportCurrentPair() {
+		info = ""
+		do {
+			let data = try RemotePairingInstallation.pair()
+			try RemotePairingInstallation.presentPairExportSheet(for: data) { completed in
+				if completed {
+					info = "已导出当前 Remote Pairing 配对文件（pairing.plist）。"
+				}
+			}
+		} catch {
+			info = "导出失败：\(error.localizedDescription)"
 		}
 	}
 
