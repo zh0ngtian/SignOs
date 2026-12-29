@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,8 +10,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
 import check_release_batch
+import signos_release_adapter
 from signos_release_adapter import Adapter, version
 from release_notes import changelog
 
@@ -309,6 +312,73 @@ class SourcePublicationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '唯一确认'):
             self.adapter.call('run', 'verify')
         self.client.sync_to.assert_not_called()
+
+
+class BuildCacheSelfHealingTests(unittest.TestCase):
+    def test_local_build_uses_persistent_library_cache(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = AdapterRecoveryTests().adapter(Path(directory))
+            a.data['frozen']['manifestSha256'] = 'm'
+            commands = []
+            def cmd(args):
+                commands.append(args)
+                if args[:3] == ['git', 'rev-parse', 'HEAD']:
+                    return 'a' * 40
+                if args[:2] == ['git', 'status']:
+                    return ''
+                if args and args[0] == 'env' and 'scripts/check_ios_build.sh' in args:
+                    out = Path(args[args.index('scripts/check_ios_build.sh') + 1])
+                    out.mkdir(parents=True, exist_ok=True)
+                return ''
+            a.cmd = cmd
+            a.plan_ota = lambda name: None
+            with patch.object(signos_release_adapter, 'validate_batch', return_value={'batchManifestSha256': 'm'}), \
+                 patch.object(signos_release_adapter, 'prepare_release', return_value=None), \
+                 patch.dict(os.environ, {'TMPDIR': '/tmp/ephemeral-test-dir'}, clear=False):
+                os.environ.pop('SIGNOS_PACKAGE_CACHE', None)
+                a.run_build()
+            build_cmd = next(c for c in commands if c and c[0] == 'env' and 'scripts/check_ios_build.sh' in c)
+            expected_cache = str(Path.home() / 'Library/Caches/SignOs/iphoneos/SourcePackages')
+            self.assertIn('SIGNOS_PACKAGE_CACHE=' + expected_cache, build_cmd)
+
+    def test_check_ios_build_prunes_incomplete_artifactbundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / 'SourcePackages'
+            broken = cache / 'artifacts/licenseplist/LicensePlistBinary/LicensePlistBinary.artifactbundle'
+            (broken / 'license-plist-3.27.1-macos/bin').mkdir(parents=True)
+            (broken / 'license-plist-3.27.1-macos/bin/license-plist').write_text('bin')
+            healthy = cache / 'artifacts/other/ValidTool/ValidTool.artifactbundle'
+            healthy.mkdir(parents=True)
+            (healthy / 'info.json').write_text('{"schemaVersion":"1.0"}')
+            state = cache / 'workspace-state.json'
+            state.write_text(json.dumps({
+                'object': {'artifacts': [{'path': str(broken)}, {'path': str(healthy)}]}
+            }))
+            stub_bin = root / 'bin'
+            stub_bin.mkdir()
+            recorded = root / 'xcodebuild.args'
+            stub = stub_bin / 'xcodebuild'
+            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{recorded}"\nexit 0\n')
+            stub.chmod(0o755)
+            out = root / 'out'
+            env = {**os.environ, 'PATH': f'{stub_bin}:{os.environ["PATH"]}', 'SIGNOS_PACKAGE_CACHE': str(cache)}
+            result = subprocess.run(['bash', str(ROOT / 'scripts/check_ios_build.sh'), str(out)],
+                                    cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+            self.assertFalse(broken.exists(), 'Incomplete artifactbundle without info.json must be removed before xcodebuild')
+            self.assertFalse(state.exists(), 'workspace-state.json must be reset when an artifactbundle is broken')
+            self.assertTrue((healthy / 'info.json').is_file(), 'Healthy artifactbundle must be preserved')
+            self.assertIn('Removing incomplete artifactbundle cache:', result.stderr)
+            args = recorded.read_text().splitlines()
+            self.assertIn('-clonedSourcePackagesDirPath', args)
+            self.assertEqual(args[args.index('-clonedSourcePackagesDirPath') + 1], str(cache))
+
+            # Second case: artifactbundle already deleted on disk while workspace-state.json still references it.
+            state.write_text(json.dumps({'object': {'artifacts': [{'path': str(broken)}]}}))
+            result2 = subprocess.run(['bash', str(ROOT / 'scripts/check_ios_build.sh'), str(root / 'out2')],
+                                     cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+            self.assertFalse(state.exists(), 'workspace-state.json must be reset when a referenced artifactbundle is missing')
+            self.assertIn('Resetting SwiftPM workspace state', result2.stderr)
 
 
 if __name__=='__main__':unittest.main()

@@ -21,6 +21,7 @@ cd "$REPO_ROOT"
 
 PACKAGE_FLAGS=()
 if [[ -n ${SIGNOS_PACKAGE_CACHE:-} ]]; then
+  python3 "$REPO_ROOT/scripts/prune_broken_spm_artifacts.py" "$SIGNOS_PACKAGE_CACHE"
   PACKAGE_FLAGS=(-clonedSourcePackagesDirPath "$SIGNOS_PACKAGE_CACHE")
 fi
 

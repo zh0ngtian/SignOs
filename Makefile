@@ -3,7 +3,7 @@ SCHEME := Feather
 XCODEBUILD_FLAGS ?= -onlyUsePackageVersionsFromResolvedFile
 PLATFORMS := iphoneos maccatalyst
 
-TMP := $(TMPDIR)/$(NAME)
+BUILD_CACHE_DIR ?= $(HOME)/Library/Caches/$(NAME)
 TLS_DIR ?= $(HOME)/Library/Application Support/IOSAdHocOTA/signos/local-install-tls
 
 .PHONY: all clean deps $(PLATFORMS)
@@ -11,7 +11,7 @@ TLS_DIR ?= $(HOME)/Library/Application Support/IOSAdHocOTA/signos/local-install-
 all: $(PLATFORMS)
 
 clean:
-	rm -rf $(TMP)
+	rm -rf "$(BUILD_CACHE_DIR)"
 	rm -rf packages
 	rm -rf Payload
 
@@ -28,6 +28,7 @@ deps:
 
 $(PLATFORMS): deps
 	rm -rf _build
+	@python3 scripts/prune_broken_spm_artifacts.py "$(BUILD_CACHE_DIR)/$@/SourcePackages"
 
 	@if [ "$@" = "iphoneos" ]; then \
 		DEST="generic/platform=iOS"; \
@@ -39,7 +40,7 @@ $(PLATFORMS): deps
 		-scheme $(SCHEME) \
 		-configuration Release \
 		-destination "$$DEST" \
-		-derivedDataPath $(TMP)/$@ \
+		-derivedDataPath "$(BUILD_CACHE_DIR)/$@" \
 		-skipPackagePluginValidation \
 		$(XCODEBUILD_FLAGS) \
 		CODE_SIGNING_ALLOWED=NO \

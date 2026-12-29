@@ -182,7 +182,7 @@ class Adapter:
         if not target.exists():
             self.progress('build', status='local-release', commit=sha)
             temp = self.artifacts / ('build-' + uuid.uuid4().hex)
-            cache = Path(os.environ.get('TMPDIR', '/tmp')) / 'SignOs/iphoneos/SourcePackages'
+            cache = Path(os.environ.get('SIGNOS_PACKAGE_CACHE') or (Path.home() / 'Library/Caches/SignOs/iphoneos/SourcePackages'))
             self.cmd(['env', 'RELEASE_TAG=' + self.tag(), 'SIGNOS_PACKAGE_CACHE=' + str(cache),
                       'bash', 'scripts/check_ios_build.sh', str(temp), '--package-ipa'])
             if self.cmd(['git', 'status', '--porcelain']) or self.cmd(['git', 'rev-parse', 'HEAD']) != sha:
