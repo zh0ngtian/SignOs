@@ -256,6 +256,41 @@ async fn disconnect() -> Result<Value, Report> {
     Ok(json!({"connected": false}))
 }
 
+async fn installed_apps(q: &Value) -> Result<Value, Report> {
+    let bundles: Vec<String> = serde_json::from_value(q["bundles"].clone())
+        .context(Message("缺少要查询的应用列表"))?;
+    let mut guard = session_slot().lock().await;
+    let Some(session) = guard.as_mut() else {
+        return Ok(json!({"connected": false}));
+    };
+    if session.refresh_services().await.is_err() {
+        *guard = None;
+        return Ok(json!({"connected": false}));
+    }
+    let installer = timeout(
+        Duration::from_secs(5),
+        InstallationProxyClient::connect_rsd(&mut session.adapter, &mut session.handshake),
+    )
+    .await;
+    let Ok(Ok(mut installer)) = installer else {
+        *guard = None;
+        return Ok(json!({"connected": false}));
+    };
+    let apps = timeout(
+        Duration::from_secs(8),
+        installer.get_apps(Some("User"), Some(bundles.clone())),
+    )
+    .await
+    .map_err(|_| report!(Message("查询已安装应用超时")))?
+    .context(Message("查询已安装应用失败"))?;
+    Ok(json!({
+        "connected": true,
+        "services": session.service_count,
+        "udid": session.udid,
+        "installedApps": device::installed_versions(&bundles, &apps)?,
+    }))
+}
+
 async fn install(q: &Value) -> Result<Value, Report> {
     let archive = field(q, "archive")?;
     let job = field(q, "job")?;
@@ -334,6 +369,7 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
         "rpConnect" => connect(q).await,
         "rpProbe" => probe().await,
         "rpDisconnect" => disconnect().await,
+        "rpInstalledApps" => installed_apps(q).await,
         "rpInstall" => install(q).await,
         _ => bail!(Message("不支持的配对连接操作")),
     }
@@ -381,6 +417,11 @@ mod tests {
             assert_eq!(d["connected"], json!(false));
             let p = probe().await.unwrap();
             assert_eq!(p["connected"], json!(false));
+            let apps = installed_apps(&json!({"bundles": ["example.app"]}))
+                .await
+                .unwrap();
+            assert_eq!(apps["connected"], json!(false));
+            assert!(apps.get("installedApps").is_none());
             let err = install(&json!({"archive": "/nonexistent.ipa", "job": "1"}))
                 .await
                 .unwrap_err();

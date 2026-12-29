@@ -129,6 +129,27 @@ final class RemotePairingInstallation: ObservableObject {
         return true
     }
 
+    func queryInstalledApplications(for identifiers: Set<String>) async -> [String: DeviceInstalledApplication]? {
+        guard connected, !busy, !installing else { return nil }
+        guard !identifiers.isEmpty else { return [:] }
+        guard let reply = try? await PersonalBridge.request(
+            "rpInstalledApps",
+            [:],
+            bundles: identifiers.sorted()
+        ) else {
+            return nil
+        }
+        guard reply.connected == true, let applications = reply.installedApps else {
+            connected = false
+            serviceCount = nil
+            status = "未连接"
+            return nil
+        }
+        connected = true
+        if let count = reply.services { serviceCount = count }
+        return applications
+    }
+
     func reconnect(interactive: Bool) async throws {
         let pairBase64 = try Self.pair().base64EncodedString()
         guard !busy else { throw PersonalFailure("正在建立配对连接，请稍候") }

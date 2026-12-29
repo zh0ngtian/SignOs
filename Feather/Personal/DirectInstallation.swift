@@ -136,13 +136,17 @@ final class DirectInstallation: ObservableObject {
         }
 
         let snapshot: DeviceInstallationSnapshot
-        do {
-            let link = try await connect(interactive: false)
-            let reply = try await link.send("installedApps", bundles: identifiers.sorted())
-            guard let applications = reply.installedApps else { throw PersonalFailure("无法确认安装状态") }
+        if let applications = await RemotePairingInstallation.shared.queryInstalledApplications(for: identifiers) {
             snapshot = DeviceInstallationSnapshot(queriedIdentifiers: identifiers, applications: applications)
-        } catch {
-            snapshot = .init()
+        } else {
+            do {
+                let link = try await connect(interactive: false)
+                let reply = try await link.send("installedApps", bundles: identifiers.sorted())
+                guard let applications = reply.installedApps else { throw PersonalFailure("无法确认安装状态") }
+                snapshot = DeviceInstallationSnapshot(queriedIdentifiers: identifiers, applications: applications)
+            } catch {
+                snapshot = .init()
+            }
         }
         guard !Task.isCancelled, installationQuery == query else { return }
         installedApplications = snapshot

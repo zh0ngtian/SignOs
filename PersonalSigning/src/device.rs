@@ -209,7 +209,7 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
     Ok(result)
 }
 
-fn installed_versions(
+pub(crate) fn installed_versions(
     bundles: &[String],
     apps: &HashMap<String, plist::Value>,
 ) -> Result<Value, Report> {

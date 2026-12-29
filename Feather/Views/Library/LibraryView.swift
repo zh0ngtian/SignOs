@@ -7,6 +7,7 @@ struct LibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var personal = PersonalSigning.shared
     @ObservedObject private var direct = DirectInstallation.shared
+    @ObservedObject private var remote = RemotePairingInstallation.shared
     @ObservedObject private var updates = UpdateManager.shared
     @ObservedObject private var downloads = DownloadManager.shared
     @ObservedObject private var signer = AutoSignManager.shared
@@ -60,7 +61,9 @@ struct LibraryView: View {
     var body: some View {
         let filtered = self.filtered
         let query = InstallationQuery(identifiers: Set(applications.compactMap(\.deviceIdentifier)),
-            canQuery: scenePhase == .active && !direct.installing, refreshID: installationRefreshID)
+            canQuery: scenePhase == .active && !direct.installing && !remote.installing,
+            remoteConnected: remote.connected,
+            refreshID: installationRefreshID)
         NavigationStack {
             ScrollView {
                 let replaceable = applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)
@@ -210,6 +213,7 @@ struct LibraryView: View {
     private struct InstallationQuery: Equatable {
         let identifiers: Set<String>
         let canQuery: Bool
+        let remoteConnected: Bool
         let refreshID: UUID
     }
 
