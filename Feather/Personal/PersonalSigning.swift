@@ -403,7 +403,7 @@ final class PersonalSigning: ObservableObject {
                 info["CFBundleIdentifier"] = id
                 info["CFBundleDisplayName"] = "SignOs 个人版"
                 info["CFBundleURLTypes"] = [["CFBundleURLName": id, "CFBundleURLSchemes": ["signospersonal"]]]
-                info["BGTaskSchedulerPermittedIdentifiers"] = [id + ".userTask.*", id + ".refresh"]
+                info["BGTaskSchedulerPermittedIdentifiers"] = [id + ".userTask.*"]
                 try info.write(to: url)
                 try keys.sign(app)
                 let file = work.appendingPathComponent("SignOs.ipa")

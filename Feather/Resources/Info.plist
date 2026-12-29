@@ -5,7 +5,6 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).userTask.*</string>
-		<string>$(PRODUCT_BUNDLE_IDENTIFIER).refresh</string>
 	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>
@@ -76,7 +75,6 @@
     <key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>
-        <string>fetch</string>
 	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>

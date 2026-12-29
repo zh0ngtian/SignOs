@@ -10,7 +10,6 @@ import Foundation
 import CoreData
 import UIKit
 import UserNotifications
-import BackgroundTasks
 import AltSourceKit
 
 enum SignOsAuto {
@@ -282,32 +281,6 @@ final class AutoUpdateManager: ObservableObject {
 		let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
 		UNUserNotificationCenter.current().add(request)
 	}
-
-	// MARK: - Background refresh
-
-	#if !targetEnvironment(macCatalyst)
-	func scheduleBackgroundRefresh() {
-		let request = BGAppRefreshTaskRequest(identifier: "\(Bundle.main.bundleIdentifier!).refresh")
-		request.earliestBeginDate = Date(timeIntervalSinceNow: 4 * 3600)
-		do { try BGTaskScheduler.shared.submit(request) }
-        catch { ActivityLog.shared.log(.failed, app: "后台刷新", detail: error.localizedDescription) }
-	}
-
-	static func registerBackgroundRefresh() {
-		BGTaskScheduler.shared.register(
-			forTaskWithIdentifier: "\(Bundle.main.bundleIdentifier!).refresh",
-			using: nil
-		) { task in
-			let work = Task { @MainActor in
-                let renewed = await PersonalSigning.shared.checkAutomatically()
-                if !Task.isCancelled { AutoUpdateManager.shared.checkRenewals() }
-				AutoUpdateManager.shared.scheduleBackgroundRefresh()
-				task.setTaskCompleted(success: renewed && !Task.isCancelled)
-            }
-            task.expirationHandler = { work.cancel() }
-		}
-	}
-	#endif
 
 	// MARK: - Fetch helpers
 

@@ -113,9 +113,6 @@ struct FeatherApp: App {
                     }
 				case .background:
 					RemotePairingInstallation.shared.handleDidEnterBackground()
-					#if !targetEnvironment(macCatalyst)
-					autoUpdateManager.scheduleBackgroundRefresh()
-					#endif
 					if _biometricLock {
 						_isLocked = true
 					}
@@ -236,11 +233,6 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 		_addDefaultSource()
 
 		UNUserNotificationCenter.current().delegate = self
-
-		#if !targetEnvironment(macCatalyst)
-		// background refresh registration must happen before launching finishes
-		AutoUpdateManager.registerBackgroundRefresh()
-		#endif
 
 		return true
 	}
