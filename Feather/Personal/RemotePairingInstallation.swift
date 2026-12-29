@@ -276,9 +276,9 @@ final class RemotePairingInstallation: ObservableObject {
 
         status = "正在建立配对隧道"
         detail = "已进入离线窗口，正在验证本机配对…"
-        try await Task.sleep(for: .milliseconds(800))
+        try await Task.sleep(for: .milliseconds(500))
         guard network == .offline else {
-            throw PersonalFailure("离线窗口过短，请确认“\(HotspotLink.name)”中的等待时间不少于 6 秒。")
+            throw PersonalFailure("离线窗口过短，请确认“\(HotspotLink.name)”中的等待时间不少于 3 秒。")
         }
 
         try await establishTunnel(pairBase64: pairBase64, markConnected: false)
