@@ -1,17 +1,20 @@
 {
   "schemaVersion": 1,
-  "batchId": "b541e495-8f0b-49c2-bdc9-d2ede4496492",
+  "batchId": "76f589cb-881c-4fc9-b2fa-245911ff6a9c",
   "language": "zh-Hans",
-  "version": "1.1.37",
-  "buildNumber": "59",
+  "version": "1.1.38",
+  "buildNumber": "60",
   "tasks": [
     {
-      "id": "multi-app-discover-20261229-123945",
-      "sha": "8b344e298980d1e94bd95892b66d057be7a08c0e",
+      "id": "signos-remote-pairing-7e573fc",
+      "sha": "7e573fc79d616075e37d2e541ea1b6cd090dbd09",
       "changes": [
-        "软件源添加 GitHub 订阅时支持跨 Release 列出同一仓库中的多个应用，并在勾选后自动填充各应用独立的 tag 前缀与 IPA 匹配规则",
-        "优化含构建号的 IPA 文件名匹配规则生成（如自动泛化版本号与构建号），并在订阅详情页展示 tag 前缀及前缀格式校验",
-        "改进本机 iOS 构建缓存目录与损坏 SwiftPM 产物自愈逻辑，提升构建稳定性"
+        "将安装类型中的「服务器」更名为「本地服务器」，并统一设置页说明文案",
+        "将「设备配对安装」升级为基于回环 VPN 的 Remote Pairing 持久隧道方案，支持 Quantumult X 与 LocalDevVPN，纯蜂窝网络下可通过快捷指令短暂切换飞行模式完成重连并在恢复蜂窝后持续复用隧道",
+        "将个人热点助手与飞行模式重连合并为新版快捷指令「SignOs 连接助手」（资源文件更名为 SignOsConnector.shortcut，飞行模式重连等待 3 秒），并改进系统分享与配对文件导入交互",
+        "支持通过已连接的 Remote Pairing 持久隧道查询本机应用安装状态、版本号与构建号，并修复重连完成后应用页未及时刷新状态的竞态问题",
+        "支持在 Wi-Fi 环境下打开应用首页、回前台或切换网络时静默自动连接 Remote Pairing 隧道，纯蜂窝网络下保持手动触发，不自动切换飞行模式",
+        "新增快捷指令 App 存在性预检与缺失「SignOs 连接助手」时的一键引导导入，并修复真机 Remote Pairing 建连在默认后台线程栈上的栈溢出崩溃"
       ]
     }
   ]
