@@ -12,7 +12,6 @@ final class Download: ObservableObject, Identifiable {
     @Published var unpackageProgress: Double = 0
     @Published var state: State = .checking
     @Published var message: String?
-    var lastNotificationProgress: Double = 0
 
     nonisolated let id: String
     nonisolated let url: URL

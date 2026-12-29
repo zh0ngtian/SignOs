@@ -2,7 +2,6 @@ import Foundation
 import Combine
 import UIKit
 import BackgroundTasks
-import UserNotifications
 
 @MainActor
 final class DownloadManager: NSObject, ObservableObject {
@@ -176,7 +175,6 @@ final class DownloadManager: NSObject, ObservableObject {
             }
         }
         downloads.removeAll { $0 === download }
-        removeProgressNotification(download)
         stopBackgroundTask(download, success: false)
         updateBackgroundAudio()
     }
@@ -204,7 +202,6 @@ final class DownloadManager: NSObject, ObservableObject {
                 if let saved { self.apply(saved, to: download, updateState: false) }
                 download.state = record.phase == .requiresRestart ? .requiresRestart : (record.phase == .failed ? .failed : .paused)
                 download.message = record.message
-                self.removeProgressNotification(download)
                 self.stopBackgroundTask(download, success: false)
                 self.updateBackgroundAudio()
                 if !(error is CancellationError) { AppLogger(category: "下载").error("下载已保留：\(error.localizedDescription)") }
@@ -216,7 +213,6 @@ final class DownloadManager: NSObject, ObservableObject {
     private func update(_ progress: SegmentedDownloadEngine.Progress, id: UUID) {
         guard let download = downloads.first(where: { $0.checkpointID == id }), download.state != .pausing else { return }
         apply(progress, to: download)
-        postProgressIfDue(download)
         #if !targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) { BackgroundTaskManager.shared.updateProgress(for: download.id, progress: download.overallProgress) }
         #endif
@@ -234,7 +230,6 @@ final class DownloadManager: NSObject, ObservableObject {
         FR.handlePackageFile(url, download: dl) { [weak self, weak dl] error in
             Task { @MainActor in
                 guard let self, let dl else { return }
-                self.removeProgressNotification(dl)
                 if let error {
                     dl.state = .failed
                     dl.message = "导入失败，已保留下载文件，可点击重试。"
@@ -278,17 +273,5 @@ final class DownloadManager: NSObject, ObservableObject {
         #if !targetEnvironment(macCatalyst)
         if #available(iOS 26.0, *) { BackgroundTaskManager.shared.stopTask(for: download.id, success: success) }
         #endif
-    }
-    private func postProgressIfDue(_ download: Download) {
-        guard UserDefaults.standard.object(forKey: "SignOs.notificationsEnabled") as? Bool ?? true,
-              download.progress - download.lastNotificationProgress >= 0.1 else { return }
-        download.lastNotificationProgress = download.progress
-        let content = UNMutableNotificationContent()
-        content.title = download.fileName
-        content.body = .localized("Downloading… %lld%%", arguments: Int(download.overallProgress * 100))
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "signos.download.\(download.id)", content: content, trigger: nil))
-    }
-    private func removeProgressNotification(_ download: Download) {
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["signos.download.\(download.id)"])
     }
 }
