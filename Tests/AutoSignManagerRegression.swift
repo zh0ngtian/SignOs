@@ -139,7 +139,8 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
         receivedIdentity = identity
         throw NSError(domain: "fixture.personal", code: 1)
     }
-    func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" }
+    func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" || uuid == "personal-rp" }
+    func installsViaRemotePairing(for method: Int) -> Bool { method == 1 }
     func installed(_ app: AppInfoPresentable) { confirmed.append(app.uuid!) }
     var confirmed: [String] = []
 }
@@ -153,7 +154,10 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
 }
 @MainActor final class RemotePairingInstallation {
     static let shared = RemotePairingInstallation()
-    func install(_ package: URL, app: AppInfoPresentable, interactive: Bool) async throws {}
+    var installedUUIDs: [String] = []
+    func install(_ package: URL, app: AppInfoPresentable, interactive: Bool) async throws {
+        if let uuid = app.uuid { installedUUIDs.append(uuid) }
+    }
 }
 final class InstallationProxy {
     init(viewModel: InstallerStatusViewModel) {}
@@ -331,6 +335,17 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         ArchiveHandler.finish()
         try await waitUntil { manager.currentJob == nil }
         precondition(PersonalSigning.shared.confirmed == ["personal"] && Storage.shared.cleaned.last == "personal")
+
+        UserDefaults.standard.set(1, forKey: "Feather.installationMethod")
+        let personalRP = signed("personal-rp", identifier: "fixture.personal.rp")
+        let directAttemptsBefore = DirectInstallation.shared.attempts
+        manager.enqueueInstall(app: personalRP)
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        precondition(DirectInstallation.shared.attempts == directAttemptsBefore, "Personal app under Remote Pairing mode must not fall back to Lockdown")
+        precondition(RemotePairingInstallation.shared.installedUUIDs.last == "personal-rp")
+        precondition(PersonalSigning.shared.confirmed == ["personal", "personal-rp"] && Storage.shared.cleaned.last == "personal-rp")
 
         let newApp = Imported(context: Storage.shared.context)
         newApp.uuid = "new-source-app"; newApp.identifier = "fixture.new"; newApp.name = "New Source App"

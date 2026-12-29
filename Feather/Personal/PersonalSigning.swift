@@ -177,9 +177,75 @@ final class PersonalSigning: ObservableObject {
         return defaults.bool(forKey: "personal.default")
     }
 
+    struct DeviceConnection {
+        enum Transport {
+            case direct(DirectInstallation.Connection)
+            case remotePairing(udid: String, interactive: Bool)
+        }
+
+        let transport: Transport
+
+        var udid: String {
+            switch transport {
+            case .direct(let connection): return connection.udid
+            case .remotePairing(let udid, _): return udid
+            }
+        }
+
+        @MainActor
+        func send(_ op: String, bundle: String? = nil, fields: [String: String] = [:]) async throws -> PersonalReply {
+            switch transport {
+            case .direct(let connection):
+                return try await connection.send(op, bundle: bundle, fields: fields)
+            case .remotePairing(let udid, let interactive):
+                return try await RemotePairingInstallation.shared.sendPersonal(
+                    op,
+                    bundle: bundle,
+                    udid: udid,
+                    fields: fields,
+                    interactive: interactive
+                )
+            }
+        }
+    }
+
+    func preferredTransport(
+        for installationMethod: Int = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
+    ) -> PersonalDeviceTransport {
+        PersonalTransportPolicy.preferred(
+            installationMethod: installationMethod,
+            hasRemotePair: RemotePairingInstallation.shared.hasImportedPair,
+            hasLockdownPair: (try? DirectInstallation.pair()) != nil,
+            remoteConnected: RemotePairingInstallation.shared.connected
+        )
+    }
+
+    func installsViaRemotePairing(for method: Int) -> Bool {
+        preferredTransport(for: method) == .remotePairing
+    }
+
+    var hasAvailableDevicePairing: Bool {
+        PersonalTransportPolicy.hasPairing(
+            installationMethod: defaults.integer(forKey: "Feather.installationMethod"),
+            hasRemotePair: RemotePairingInstallation.shared.hasImportedPair,
+            hasLockdownPair: (try? DirectInstallation.pair()) != nil
+        )
+    }
+
+    private func connectDevice(interactive: Bool) async throws -> DeviceConnection {
+        switch preferredTransport() {
+        case .remotePairing:
+            let udid = try await RemotePairingInstallation.shared.connectForPersonal(interactive: interactive)
+            return DeviceConnection(transport: .remotePairing(udid: udid, interactive: interactive))
+        case .directLockdown:
+            let link = try await DirectInstallation.shared.connect(interactive: interactive)
+            return DeviceConnection(transport: .direct(link))
+        }
+    }
+
     private func material(
         _ id: String, name: String, email: String, team: String,
-        link: DirectInstallation.Connection
+        link: DeviceConnection
     ) async throws -> PersonalMaterial {
         let secret = UUID().uuidString
         let reply = try await PersonalBridge.request(
@@ -237,7 +303,7 @@ final class PersonalSigning: ObservableObject {
         let access = SourceAccessManager.shared
         access.beginUse(app)
         defer { access.endUse(app) }
-        let link = try await DirectInstallation.shared.connect(interactive: interactive)
+        let link = try await connectDevice(interactive: interactive)
         let device = try await link.send("inspect", bundle: id)
         if device.installed == true, device.grants?["application-identifier"] as? String != teamID + "." + id {
             throw PersonalFailure("设备上已有不同签名身份，无法覆盖")
@@ -313,7 +379,7 @@ final class PersonalSigning: ObservableObject {
         defer { busy = false }
         message = "正在准备 SignOs 个人版…"
         do {
-            let link = try await DirectInstallation.shared.connect(interactive: true)
+            let link = try await connectDevice(interactive: true)
             let existing = try await link.send("inspect", bundle: id)
             if existing.installed == true && existing.grants?["application-identifier"] as? String != teamID + "." + id
             {
@@ -362,7 +428,7 @@ final class PersonalSigning: ObservableObject {
     }
 
     func checkAutomatically() async -> Bool {
-        guard !busy, DirectInstallation.shared.waiting == nil,
+        guard !busy, DirectInstallation.shared.waiting == nil, RemotePairingInstallation.shared.waiting == nil,
             isAutoRenewEnabled,
             !defaults.bool(forKey: "SignOs.biometricLock"),
             !due.isEmpty, Date().timeIntervalSince(lastCheck) > 3600
@@ -379,8 +445,9 @@ final class PersonalSigning: ObservableObject {
 
     @discardableResult
     func renew(_ targets: [Record], interactive: Bool) async -> Bool {
-        guard !busy, !DirectInstallation.shared.installing, AutoSignManager.shared.currentJob == nil,
-            DirectInstallation.shared.waiting == nil
+        guard !busy, !DirectInstallation.shared.installing, !RemotePairingInstallation.shared.installing,
+            AutoSignManager.shared.currentJob == nil,
+            DirectInstallation.shared.waiting == nil, RemotePairingInstallation.shared.waiting == nil
         else {
             message = "有其他任务正在处理"
             return false
@@ -394,7 +461,7 @@ final class PersonalSigning: ObservableObject {
         var errors: [String] = []
         var count = 0
         do {
-            let link = try await DirectInstallation.shared.connect(interactive: interactive)
+            let link = try await connectDevice(interactive: interactive)
             for var record in targets {
                 try Task.checkCancellation()
                 message = "正在续签 " + record.name
@@ -417,7 +484,7 @@ final class PersonalSigning: ObservableObject {
         return count == targets.count
     }
 
-    private func renewOne(_ record: Record, link: DirectInstallation.Connection) async throws -> Date {
+    private func renewOne(_ record: Record, link: DeviceConnection) async throws -> Date {
         let id = record.id
         let app = record.package.flatMap { uuid in
             AppOperations.packages().first { $0.uuid == uuid && $0.identifier == id }

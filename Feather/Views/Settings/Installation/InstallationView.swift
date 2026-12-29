@@ -29,7 +29,7 @@ struct InstallationView: View {
 					}
 				}
 			} footer: {
-				Text("本地服务器（推荐）：通过本机服务与 itms-services:// 发起安装，支持 Semi Local 与 Fully Local。\n\n设备配对安装（高级）：通过回环 VPN（Quantumult X / LocalDevVPN）与 Remote Pairing 建立持久隧道，纯蜂窝网络下配合「\(HotspotLink.name)」短暂切换飞行模式即可重连。\n\n免 VPN 直连：通过本机 Wi-Fi 或个人热点配合 Lockdown 配对文件直接安装，无需 VPN，个人签名也会使用此通道。")
+				Text("本地服务器（推荐）：通过本机服务与 itms-services:// 发起安装，支持 Semi Local 与 Fully Local。\n\n设备配对安装（高级）：通过回环 VPN（Quantumult X / LocalDevVPN）与 Remote Pairing 建立持久隧道，同时支持应用安装、状态查询与个人签名；纯蜂窝网络下配合「\(HotspotLink.name)」短暂切换飞行模式即可重连。\n\n免 VPN 直连：通过本机 Wi-Fi 或个人热点配合 Lockdown 配对文件直接安装，无需 VPN；选择此方式时个人签名也会使用此通道。")
 			}
 			
 			if _installationMethod == 0 {
@@ -40,7 +40,7 @@ struct InstallationView: View {
                 DirectSettings()
 			}
 
-			if _installationMethod != 2 {
+			if _installationMethod == 0 {
 				Section {
 					NavigationLink {
 						DirectConnectionSettingsView()
@@ -54,7 +54,7 @@ struct InstallationView: View {
 				} header: {
 					Text("设备直连（状态检测与个人签名共用）")
 				} footer: {
-					Text("即使使用本地服务器或设备配对安装，也可以在这里统一管理 Lockdown 配对文件与连接助手，供应用页安装状态查询与个人签名共用。")
+					Text("使用本地服务器安装时，可在这里统一管理 Lockdown 配对文件与连接助手，供应用页安装状态查询与个人签名共用。")
 				}
 			}
 		}

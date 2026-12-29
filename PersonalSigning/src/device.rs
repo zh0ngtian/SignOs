@@ -12,6 +12,7 @@ use idevice::{
     pairing_file::PairingFile,
     provider::IdeviceProvider,
     rsd::RsdHandshake,
+    tcp::handle::AdapterHandle,
 };
 use std::{
     io::Read,
@@ -170,7 +171,24 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
         response?;
         return Ok(result);
     }
-    let mut installer = InstallationProxyClient::connect_rsd(&mut tunnel, &mut rsd).await?;
+    let profile = if op == "refresh" {
+        Some(field(q, "profile")?)
+    } else {
+        None
+    };
+    inspect_or_refresh_rsd(&mut tunnel, &mut rsd, op, bundle, profile, &mut result).await?;
+    Ok(result)
+}
+
+pub(crate) async fn inspect_or_refresh_rsd(
+    tunnel: &mut AdapterHandle,
+    rsd: &mut RsdHandshake,
+    op: &str,
+    bundle: &str,
+    profile: Option<&str>,
+    result: &mut Value,
+) -> Result<(), Report> {
+    let mut installer = InstallationProxyClient::connect_rsd(tunnel, rsd).await?;
     let apps = installer
         .get_apps(Some("User"), Some(vec![bundle.into()]))
         .await
@@ -187,11 +205,12 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
     if op == "refresh" && app.is_none() {
         bail!(Message("未找到已安装应用"))
     }
-    let mut agent = MisagentClient::connect_rsd(&mut tunnel, &mut rsd)
+    let mut agent = MisagentClient::connect_rsd(tunnel, rsd)
         .await
         .context(Message("无法连接描述文件服务"))?;
     if op == "refresh" {
-        let profile = BASE64_STANDARD.decode(field(q, "profile")?)?;
+        let encoded = profile.ok_or_else(|| report!(Message("缺少必要参数")))?;
+        let profile = BASE64_STANDARD.decode(encoded)?;
         agent
             .install(profile)
             .await
@@ -206,7 +225,7 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
             .map(|p| BASE64_STANDARD.encode(p))
             .collect::<Vec<_>>()
     );
-    Ok(result)
+    Ok(())
 }
 
 pub(crate) fn installed_versions(

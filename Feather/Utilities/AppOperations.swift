@@ -169,7 +169,7 @@ enum AppOperations {
         let personal = PersonalSigning.shared
         let unsupported = ["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier]
         if personal.configured, !unsupported.contains(bundle), !unsupported.contains(target),
-            OptionsManager.shared.options.appEntitlementsFile == nil, (try? DirectInstallation.pair()) != nil {
+            OptionsManager.shared.options.appEntitlementsFile == nil, personal.hasAvailableDevicePairing {
             choices.append(.personal(.init(email: personal.selected, team: personal.team)))
         }
         if let uuid = sourceCertificate()?.uuid { choices.append(.localCertificate(uuid)) }

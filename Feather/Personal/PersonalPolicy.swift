@@ -5,6 +5,47 @@ struct PersonalFailure: LocalizedError {
     init(_ reason: String) { errorDescription = reason }
 }
 
+enum PersonalDeviceTransport: Equatable {
+    case remotePairing
+    case directLockdown
+}
+
+enum PersonalTransportPolicy {
+    static func preferred(
+        installationMethod: Int,
+        hasRemotePair: Bool,
+        hasLockdownPair: Bool,
+        remoteConnected: Bool = false
+    ) -> PersonalDeviceTransport {
+        switch installationMethod {
+        case 1:
+            return .remotePairing
+        case 2:
+            return .directLockdown
+        default:
+            if remoteConnected && hasRemotePair { return .remotePairing }
+            if hasLockdownPair { return .directLockdown }
+            if hasRemotePair { return .remotePairing }
+            return .directLockdown
+        }
+    }
+
+    static func hasPairing(
+        installationMethod: Int,
+        hasRemotePair: Bool,
+        hasLockdownPair: Bool
+    ) -> Bool {
+        switch installationMethod {
+        case 1:
+            return hasRemotePair
+        case 2:
+            return hasLockdownPair
+        default:
+            return hasRemotePair || hasLockdownPair
+        }
+    }
+}
+
 enum LockdownImport {
     // Only the system picker's temporary copy belongs to us. Never remove a provider's original.
     static func readPickerCopy(_ url: URL) throws -> Data {

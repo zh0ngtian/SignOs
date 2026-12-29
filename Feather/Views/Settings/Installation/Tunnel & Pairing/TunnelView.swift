@@ -104,7 +104,7 @@ struct TunnelView: View {
 			} header: {
 				Text("Remote Pairing 配对")
 			} footer: {
-				Text("此配对文件仅用于设备配对安装（Remote Pairing），与「免 VPN 直连」使用的传统 Lockdown 配对文件独立存储、互不覆盖。")
+				Text("此配对文件用于设备配对安装（Remote Pairing）下的应用安装、状态查询与个人签名，与「免 VPN 直连」使用的传统 Lockdown 配对文件独立存储、互不覆盖。")
 			}
 
 			Section {

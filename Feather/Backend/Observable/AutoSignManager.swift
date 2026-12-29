@@ -387,12 +387,15 @@ final class AutoSignManager: ObservableObject {
 				let packageUrl = try await handler.archive()
 
 				guard AppOperations.isAllowed(app), currentJob.map({ !suppressedJobs.contains($0.id) }) ?? true else { return }
-				if method == 2 || personal {
-                    try await DirectInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
-                    PersonalSigning.shared.installed(app)
-                } else {
+				let useRemotePairing = personal
+                    ? PersonalSigning.shared.installsViaRemotePairing(for: method)
+                    : (method == 1)
+				if useRemotePairing {
                     try await RemotePairingInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
+                } else {
+                    try await DirectInstallation.shared.install(packageUrl, app: app, interactive: currentJob?.interactive == true)
                 }
+                if personal { PersonalSigning.shared.installed(app) }
                 if currentJob?.reason == .renewal { ActivityLog.shared.log(.renewed, app: app.name ?? "应用") }
 				Storage.shared.finishInstallCleanup(for: app)
 				if let uuid = app.uuid { confirmedInstallUUIDs.insert(uuid) }

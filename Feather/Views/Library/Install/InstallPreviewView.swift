@@ -187,26 +187,28 @@ struct InstallPreviewView: View {
 				
 				if await !isSharing {
                     guard await AppOperations.isAllowed(app) else { return }
-					if await MainActor.run(body: { _installationMethod == 2 || PersonalSigning.shared.requiresDirect(app.uuid) }) {
-                        try await DirectInstallation.shared.install(packageUrl, app: app, interactive: true)
-                        await MainActor.run {
-                            PersonalSigning.shared.installed(app)
-                            Storage.shared.finishInstallCleanup(for: app)
-                            viewModel.status = .completed(.success(()))
-                        }
-                    } else if await _installationMethod == 0 {
+                    let method = await MainActor.run { _installationMethod }
+                    let isPersonal = await MainActor.run { PersonalSigning.shared.requiresDirect(app.uuid) }
+                    if method == 0 && !isPersonal {
 						await MainActor.run {
 							installer?.packageUrl = packageUrl
 							viewModel.status = .ready
 						}
-						
-					} else if await _installationMethod == 1 {
-						try await RemotePairingInstallation.shared.install(packageUrl, app: app, interactive: true)
-						await MainActor.run {
-							Storage.shared.finishInstallCleanup(for: app)
-							viewModel.status = .completed(.success(()))
-						}
-					}
+                    } else {
+                        let useRemotePairing = await MainActor.run {
+                            isPersonal ? PersonalSigning.shared.installsViaRemotePairing(for: method) : (method == 1)
+                        }
+                        if useRemotePairing {
+                            try await RemotePairingInstallation.shared.install(packageUrl, app: app, interactive: true)
+                        } else {
+                            try await DirectInstallation.shared.install(packageUrl, app: app, interactive: true)
+                        }
+                        await MainActor.run {
+                            if isPersonal { PersonalSigning.shared.installed(app) }
+                            Storage.shared.finishInstallCleanup(for: app)
+                            viewModel.status = .completed(.success(()))
+                        }
+                    }
 				} else {
 					let package = try await handler.moveToArchive(packageUrl, shouldOpen: !_useShareSheet)
 					

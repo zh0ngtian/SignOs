@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 struct PersonalSettings: View {
     @ObservedObject private var model = PersonalSigning.shared
     @ObservedObject private var direct = DirectInstallation.shared
+    @ObservedObject private var remote = RemotePairingInstallation.shared
+    @AppStorage("Feather.installationMethod") private var installationMethod = 0
     @AppStorage("personal.default") private var automatic = false
     @State private var email = ""
     @State private var password = ""
@@ -33,25 +35,41 @@ struct PersonalSettings: View {
                 } header: {
                     Text("签名身份")
                 } footer: {
-                    Text("个人签名使用免 VPN 直连。首次签名会向 Apple 注册设备、申请开发证书和 App ID。免费账号每台设备可安装 3 个应用，描述文件有效期 7 天。")
+                    Text("个人签名会复用当前设备连接通道（设备配对安装或免 VPN 直连）。首次签名会向 Apple 注册设备、申请开发证书和 App ID。免费账号每台设备可安装 3 个应用，描述文件有效期 7 天。")
                 }
                 .disabled(model.busy)
             }
 
             Section {
-                NavigationLink {
-                    DirectConnectionSettingsView()
-                } label: {
-                    LabeledContent("免 VPN 直连与热点") {
-                        Text(direct.hasImportedPair ? "已导入配对文件" : "未导入配对文件")
-                            .font(.caption)
-                            .foregroundStyle(direct.hasImportedPair ? Color.green : Color.secondary)
+                if model.preferredTransport(for: installationMethod) == .remotePairing {
+                    NavigationLink {
+                        InstallationView()
+                    } label: {
+                        LabeledContent("设备配对安装（Remote Pairing）") {
+                            Text(remote.connected ? "已连接" : remote.hasImportedPair ? "已导入配对文件" : "未导入配对文件")
+                                .font(.caption)
+                                .foregroundStyle((remote.connected || remote.hasImportedPair) ? Color.green : Color.secondary)
+                        }
+                    }
+                } else {
+                    NavigationLink {
+                        DirectConnectionSettingsView()
+                    } label: {
+                        LabeledContent("免 VPN 直连与热点") {
+                            Text(direct.hasImportedPair ? "已导入配对文件" : "未导入配对文件")
+                                .font(.caption)
+                                .foregroundStyle(direct.hasImportedPair ? Color.green : Color.secondary)
+                        }
                     }
                 }
             } header: {
                 Text("设备连接")
             } footer: {
-                Text("个人签名依赖免 VPN 直连配对文件；此连接配置与「设置 → 安装与设备连接」共用。")
+                if model.preferredTransport(for: installationMethod) == .remotePairing {
+                    Text("个人签名与 7 天续签将复用「设置 → 安装与设备连接」中的 Remote Pairing 持久隧道，无需单独导入 Lockdown 配对文件。")
+                } else {
+                    Text("个人签名依赖设备连接配对文件；此配置与「设置 → 安装与设备连接」共用。切换为「设备配对安装」后会自动复用 Remote Pairing 隧道。")
+                }
             }
 
             if model.busy || !model.message.isEmpty {
@@ -83,7 +101,7 @@ struct PersonalSettings: View {
             } header: {
                 Text("7 天续签")
             } footer: {
-                Text("仅控制 Apple 账号个人签名（7 天有效期）的自动续签，独立于证书自动续签。每个应用的开关控制自动续签，可左滑停止管理；启用应用锁或需要开启热点时请在前台续签。")
+                Text("仅控制 Apple 账号个人签名（7 天有效期）的自动续签，独立于证书自动续签。每个应用的开关控制自动续签，可左滑停止管理；启用应用锁或蜂窝下需要连接助手时请在前台续签。")
             }
             .disabled(model.busy)
 

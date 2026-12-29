@@ -291,6 +291,72 @@ async fn installed_apps(q: &Value) -> Result<Value, Report> {
     }))
 }
 
+async fn verify_expected_device(
+    session: &mut RemotePairingSession,
+    q: &Value,
+    require_udid: bool,
+) -> Result<(), Report> {
+    if session.udid.is_none() && (require_udid || q["device"].as_str().is_some_and(|s| !s.is_empty())) {
+        session.udid = session.verify_service().await?;
+    }
+    if require_udid && session.udid.is_none() {
+        bail!(Message("无法确认设备"));
+    }
+    if let Some(expected) = q["device"].as_str().filter(|s| !s.is_empty()) {
+        if session.udid.as_deref() != Some(expected) {
+            bail!(Message("配对设备已改变，请重新连接"));
+        }
+    }
+    Ok(())
+}
+
+async fn inspect_or_refresh(q: &Value, op: &str) -> Result<Value, Report> {
+    let bundle = field(q, "bundle")?;
+    let profile = if op == "refresh" {
+        Some(field(q, "profile")?)
+    } else {
+        None
+    };
+
+    let mut guard = session_slot().lock().await;
+    let Some(session) = guard.as_mut() else {
+        bail!(Message("配对隧道未连接"));
+    };
+    if let Err(err) = session.refresh_services().await {
+        *guard = None;
+        return Err(err);
+    }
+    if let Err(err) = verify_expected_device(session, q, true).await {
+        if session.refresh_services().await.is_err() {
+            *guard = None;
+        }
+        return Err(err);
+    }
+
+    let mut result = json!({
+        "connected": true,
+        "services": session.service_count,
+        "udid": session.udid,
+    });
+    if let Err(err) = device::inspect_or_refresh_rsd(
+        &mut session.adapter,
+        &mut session.handshake,
+        op,
+        bundle,
+        profile,
+        &mut result,
+    )
+    .await
+    {
+        if session.refresh_services().await.is_err() {
+            *guard = None;
+        }
+        return Err(err);
+    }
+
+    Ok(result)
+}
+
 async fn install(q: &Value) -> Result<Value, Report> {
     let archive = field(q, "archive")?;
     let job = field(q, "job")?;
@@ -301,6 +367,12 @@ async fn install(q: &Value) -> Result<Value, Report> {
     };
     if let Err(err) = session.refresh_services().await {
         *guard = None;
+        return Err(err);
+    }
+    if let Err(err) = verify_expected_device(session, q, false).await {
+        if session.refresh_services().await.is_err() {
+            *guard = None;
+        }
         return Err(err);
     }
 
@@ -370,6 +442,8 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
         "rpProbe" => probe().await,
         "rpDisconnect" => disconnect().await,
         "rpInstalledApps" => installed_apps(q).await,
+        "rpInspect" => inspect_or_refresh(q, "inspect").await,
+        "rpRefresh" => inspect_or_refresh(q, "refresh").await,
         "rpInstall" => install(q).await,
         _ => bail!(Message("不支持的配对连接操作")),
     }
@@ -426,6 +500,25 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(public_error(&err), "配对隧道未连接");
+            let inspect_err = inspect_or_refresh(&json!({"bundle": "example.app"}), "inspect")
+                .await
+                .unwrap_err();
+            assert_eq!(public_error(&inspect_err), "配对隧道未连接");
+            let refresh_err = inspect_or_refresh(
+                &json!({"bundle": "example.app", "profile": "AQI="}),
+                "refresh",
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(public_error(&refresh_err), "配对隧道未连接");
+            let missing_bundle = inspect_or_refresh(&json!({}), "inspect")
+                .await
+                .unwrap_err();
+            assert_eq!(public_error(&missing_bundle), "缺少必要参数");
+            let missing_profile = inspect_or_refresh(&json!({"bundle": "example.app"}), "refresh")
+                .await
+                .unwrap_err();
+            assert_eq!(public_error(&missing_profile), "缺少必要参数");
         });
     }
 }

@@ -22,6 +22,7 @@ final class RemotePairingInstallation: ObservableObject {
     @Published private(set) var status = "未连接"
     @Published private(set) var detail = "开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮连接。"
     @Published private(set) var serviceCount: Int?
+    @Published private(set) var udid: String?
     @Published private(set) var events: [String] = []
     @Published var missingShortcutPrompt = false
     var locked = false
@@ -124,6 +125,7 @@ final class RemotePairingInstallation: ObservableObject {
         lastSilentAttempt = nil
         connected = false
         serviceCount = nil
+        udid = nil
         status = "已导入配对文件"
         detail = "请确认已开启回环 VPN 后点击一键重连。"
         if network == .wifi {
@@ -141,6 +143,7 @@ final class RemotePairingInstallation: ObservableObject {
         _ = try? await PersonalBridge.request("rpDisconnect", [:])
         connected = false
         serviceCount = nil
+        udid = nil
         status = "未连接"
         detail = reason
         record(reason)
@@ -151,11 +154,13 @@ final class RemotePairingInstallation: ObservableObject {
         guard let reply = try? await PersonalBridge.request("rpProbe", [:]), reply.connected == true else {
             connected = false
             serviceCount = nil
+            udid = nil
             status = "未连接"
             return false
         }
         connected = true
         serviceCount = reply.services
+        if let value = reply.udid, !value.isEmpty { udid = value }
         status = "已连接"
         let time = Date().formatted(date: .omitted, time: .standard)
         if let count = reply.services {
@@ -187,6 +192,7 @@ final class RemotePairingInstallation: ObservableObject {
             guard reply.connected == true else { return false }
             connected = true
             serviceCount = reply.services
+            if let value = reply.udid, !value.isEmpty { udid = value }
             status = "已连接"
             if let count = reply.services {
                 detail = "RSD · \(count) 项服务（自动连接）"
@@ -199,6 +205,7 @@ final class RemotePairingInstallation: ObservableObject {
         } catch {
             connected = false
             serviceCount = nil
+            udid = nil
             status = "未连接"
             record("自动连接未建立：\(error.localizedDescription)")
             return false
@@ -221,11 +228,13 @@ final class RemotePairingInstallation: ObservableObject {
             guard reply.connected == true, let applications = reply.installedApps else {
                 connected = false
                 serviceCount = nil
+                udid = nil
                 status = "未连接"
                 return nil
             }
             connected = true
             if let count = reply.services { serviceCount = count }
+            if let value = reply.udid, !value.isEmpty { udid = value }
             return applications
         } catch {
             record("状态查询失败：\(error.localizedDescription)")
@@ -339,6 +348,7 @@ final class RemotePairingInstallation: ObservableObject {
                 throw PersonalFailure("配对隧道未能建立，请检查回环 VPN 与配对文件。")
             }
             serviceCount = reply.services
+            if let value = reply.udid, !value.isEmpty { udid = value }
             if markConnected {
                 connected = true
                 status = "已连接"
@@ -353,9 +363,62 @@ final class RemotePairingInstallation: ObservableObject {
         } catch {
             connected = false
             serviceCount = nil
+            udid = nil
             status = "未连接"
             detail = error.localizedDescription
             record(error.localizedDescription)
+            throw error
+        }
+    }
+
+    func connectForPersonal(interactive: Bool) async throws -> String {
+        guard !installing else { throw PersonalFailure("正在通过配对隧道安装，请稍后重试") }
+        if !(await probe()) || udid == nil {
+            try await reconnect(interactive: interactive)
+        }
+        guard let udid, !udid.isEmpty else {
+            throw PersonalFailure("无法确认设备标识，请重新连接配对隧道")
+        }
+        return udid
+    }
+
+    func sendPersonal(
+        _ op: String,
+        bundle: String? = nil,
+        udid: String,
+        fields: [String: String] = [:],
+        interactive: Bool
+    ) async throws -> PersonalReply {
+        let remoteOp: String
+        switch op {
+        case "inspect": remoteOp = "rpInspect"
+        case "refresh": remoteOp = "rpRefresh"
+        case "install": remoteOp = "rpInstall"
+        default: throw PersonalFailure("不支持的设备操作")
+        }
+
+        if remoteOp == "rpInstall" {
+            guard !installing else { throw PersonalFailure("正在通过配对隧道安装，请稍后重试") }
+            installing = true
+        }
+        defer {
+            if remoteOp == "rpInstall" { installing = false }
+        }
+
+        if !(await probe()) {
+            try await reconnect(interactive: interactive)
+        }
+        var request = fields
+        request["device"] = udid
+        if let bundle { request["bundle"] = bundle }
+        do {
+            let reply = try await PersonalBridge.request(remoteOp, request)
+            connected = reply.connected ?? true
+            if let count = reply.services { serviceCount = count }
+            if let value = reply.udid, !value.isEmpty { self.udid = value }
+            return reply
+        } catch {
+            _ = await probe()
             throw error
         }
     }
@@ -378,6 +441,7 @@ final class RemotePairingInstallation: ObservableObject {
             )
             connected = reply.connected ?? true
             if let count = reply.services { serviceCount = count }
+            if let value = reply.udid, !value.isEmpty { udid = value }
         } catch {
             _ = await probe()
             throw error

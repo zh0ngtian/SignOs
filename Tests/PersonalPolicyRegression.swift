@@ -128,6 +128,24 @@ import Foundation
         let missingEn = HotspotLink.Callback(reply: .error, errorMessage: "Could not run SignOs 连接助手 because the shortcut could not be found.")
         precondition(missingEn.isMissingShortcut)
         precondition(!HotspotLink.Callback(reply: .error, errorMessage: "蜂窝网络不可用").isMissingShortcut)
-        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing")
+
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 1, hasRemotePair: false, hasLockdownPair: true) == .remotePairing)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 1, hasRemotePair: true, hasLockdownPair: true) == .remotePairing)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 2, hasRemotePair: true, hasLockdownPair: false, remoteConnected: true) == .directLockdown)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 0, hasRemotePair: false, hasLockdownPair: true) == .directLockdown)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 0, hasRemotePair: true, hasLockdownPair: false) == .remotePairing)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 0, hasRemotePair: true, hasLockdownPair: true, remoteConnected: false) == .directLockdown)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 0, hasRemotePair: true, hasLockdownPair: true, remoteConnected: true) == .remotePairing)
+        precondition(PersonalTransportPolicy.preferred(installationMethod: 0, hasRemotePair: false, hasLockdownPair: false) == .directLockdown)
+
+        precondition(PersonalTransportPolicy.hasPairing(installationMethod: 1, hasRemotePair: true, hasLockdownPair: false))
+        precondition(!PersonalTransportPolicy.hasPairing(installationMethod: 1, hasRemotePair: false, hasLockdownPair: true))
+        precondition(PersonalTransportPolicy.hasPairing(installationMethod: 2, hasRemotePair: false, hasLockdownPair: true))
+        precondition(!PersonalTransportPolicy.hasPairing(installationMethod: 2, hasRemotePair: true, hasLockdownPair: false))
+        precondition(PersonalTransportPolicy.hasPairing(installationMethod: 0, hasRemotePair: true, hasLockdownPair: false))
+        precondition(PersonalTransportPolicy.hasPairing(installationMethod: 0, hasRemotePair: false, hasLockdownPair: true))
+        precondition(!PersonalTransportPolicy.hasPairing(installationMethod: 0, hasRemotePair: false, hasLockdownPair: false))
+
+        print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection")
     }
 }
