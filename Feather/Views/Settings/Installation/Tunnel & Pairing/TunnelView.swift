@@ -190,13 +190,13 @@ struct TunnelView: View {
 			} header: {
 				Text("连接助手与回环 VPN")
 			} footer: {
-				Text("「\(HotspotLink.name)」已合并个人热点控制与飞行模式重连功能。存储到“文件”并打开添加，保留原名即可。如使用 Quantumult X，保持开启本机回环即可，无需另行切换 LocalDevVPN。")
+				Text("「\(HotspotLink.name)」已合并个人热点控制、飞行模式重连与直达开发者模式跳转。存储到“文件”并打开添加，保留原名即可。如使用 Quantumult X，保持开启本机回环即可，无需另行切换 LocalDevVPN。")
 			}
 
 			if !remote.events.isEmpty {
 				Section("本次连接记录") {
-					ForEach(remote.events.indices, id: \.self) { index in
-						Text(remote.events[index])
+					ForEach(remote.events) { event in
+						Text(event.text)
 							.font(.footnote.monospacedDigit())
 							.foregroundStyle(.secondary)
 					}

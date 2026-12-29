@@ -33,10 +33,20 @@ class HotspotShortcutTests(unittest.TestCase):
             elif kind == "is.workflow.actions.delay":
                 self.assertIn(command, branches)
                 branches[command].append(("delay", parameters["WFDelayTime"]))
+            elif kind == "is.workflow.actions.url":
+                self.assertIn(command, branches)
+                branches[command].append(("url", parameters["WFURLActionURL"]))
+            elif kind == "is.workflow.actions.openurl":
+                self.assertIn(command, branches)
+                branches[command].append(("openurl", True))
 
         self.assertEqual(branches, {
             "on": [("hotspot", True)],
             "off": [("hotspot", False)],
             "restart": [("hotspot", False), ("delay", 1), ("hotspot", True)],
             "reconnect": [("airplane", True), ("delay", 2), ("airplane", False)],
+            "developer_mode": [
+                ("url", "prefs:root=Privacy&path=DeveloperModeController"),
+                ("openurl", True),
+            ],
         })

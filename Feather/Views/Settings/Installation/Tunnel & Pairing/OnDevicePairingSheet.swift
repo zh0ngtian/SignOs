@@ -12,6 +12,7 @@ struct OnDevicePairingSheet: View {
 	@ObservedObject private var remote = RemotePairingInstallation.shared
 	@StateObject private var host = RemotePairingOnDeviceHost()
 	@State private var copiedPin = false
+	@State private var shortcutHint = ""
 
 	let onConnectAfterSuccess: () -> Void
 
@@ -20,7 +21,7 @@ struct OnDevicePairingSheet: View {
 		case .idle, .starting:
 			return 1
 		case .listening:
-			return 2
+			return remote.network == .wifi ? 2 : 1
 		case .handshaking, .pinReady:
 			return 3
 		case .succeeded:
@@ -49,8 +50,8 @@ struct OnDevicePairingSheet: View {
 						calloutCard(
 							icon: "wifi.exclamationmark",
 							tint: .orange,
-							title: "当前网络为「\(remote.network.rawValue)」",
-							message: "建议开启并连接 Wi-Fi，以确保系统「设置」能及时发现本机配对广播。"
+							title: "当前网络为「\(remote.network.rawValue)」，请连接 Wi-Fi",
+							message: "iOS 限制首次本机配对不能通过纯蜂窝网络完成。请先连接 Wi-Fi 完成这一次配对；配对成功后，后续纯蜂窝下可通过「一键重连」正常使用。"
 						)
 					}
 
@@ -349,19 +350,30 @@ struct OnDevicePairingSheet: View {
 
 			case .listening, .handshaking, .pinReady:
 				Button {
-					Task { await openSystemSettingsForPairing() }
+					Task { await openDeveloperModeSettings() }
 				} label: {
-					Label("打开系统「设置」", systemImage: "gear")
+					Label("打开「开发者模式」", systemImage: "gear")
 						.font(.body.weight(.semibold))
 						.frame(maxWidth: .infinity)
 						.padding(.vertical, 6)
 				}
 				.buttonStyle(.borderedProminent)
 
-				Text("进入「设置 → 隐私与安全 → 开发者模式」选择「Pair with SignOs」")
-					.font(.caption)
-					.foregroundStyle(.secondary)
-					.multilineTextAlignment(.center)
+				HStack(spacing: 14) {
+					Button("获取 / 更新「\(HotspotLink.name)」") {
+						shareConnectorShortcut()
+					}
+					.font(.footnote.weight(.medium))
+				}
+
+				Text(
+					shortcutHint.isEmpty
+						? "通过「\(HotspotLink.name)」直达「设置 → 隐私与安全 → 开发者模式」；若尚未更新或未安装该快捷指令，请手动前往并选择「Pair with SignOs」。"
+						: shortcutHint
+				)
+				.font(.caption)
+				.foregroundStyle(shortcutHint.isEmpty ? Color.secondary : Color.orange)
+				.multilineTextAlignment(.center)
 
 			case .succeeded:
 				if remote.connected {
@@ -411,15 +423,26 @@ struct OnDevicePairingSheet: View {
 		.background(.bar)
 	}
 
-	private func openSystemSettingsForPairing() async {
-		for raw in RemotePairingOnDevicePolicy.settingsLaunchURLs {
-			guard let url = URL(string: raw) else { continue }
-			if await UIApplication.shared.open(url) {
-				return
-			}
+	private func openDeveloperModeSettings() async {
+		shortcutHint = ""
+		guard UIApplication.shared.canOpenURL(HotspotLink.appSchemeURL),
+			let url = HotspotLink.runURL(.developerMode)
+		else {
+			shortcutHint = "未检测到「快捷指令」App，请手动打开系统「设置 → 隐私与安全 → 开发者模式」。"
+			return
 		}
-		if let fallback = URL(string: UIApplication.openSettingsURLString) {
-			_ = await UIApplication.shared.open(fallback)
+		let opened = await UIApplication.shared.open(url)
+		if !opened {
+			shortcutHint = "无法唤起「快捷指令」，请手动打开系统「设置 → 隐私与安全 → 开发者模式」。"
+		}
+	}
+
+	private func shareConnectorShortcut() {
+		do {
+			let url = try HotspotLink.shareableShortcutURL()
+			UIActivityViewController.show(activityItems: [url])
+		} catch {
+			shortcutHint = error.localizedDescription
 		}
 	}
 }

@@ -209,8 +209,12 @@ import Foundation
         precondition(RemotePairingOnDevicePolicy.missingPairDetail(majorVersion: 26).contains("导入 Remote Pairing 配对文件"))
         precondition(RemotePairingOnDevicePolicy.bonjourServiceType == "_remotepairing-pairable-host._tcp.")
         precondition(RemotePairingOnDevicePolicy.bonjourDomain == "local.")
-        precondition(RemotePairingOnDevicePolicy.settingsLaunchURLs.first == "App-Prefs:Privacy&path=DEVELOPER_MODE")
-        precondition(RemotePairingOnDevicePolicy.settingsLaunchURLs.contains("App-Prefs:"))
+        precondition(RemotePairingOnDevicePolicy.developerModePrefsURL == "prefs:root=Privacy&path=DeveloperModeController")
+        let devModeURL = HotspotLink.runURL(.developerMode)!
+        precondition(devModeURL.scheme == "shortcuts" && devModeURL.host == "run-shortcut")
+        let devModeItems = URLComponents(url: devModeURL, resolvingAgainstBaseURL: false)!.queryItems!
+        precondition(devModeItems.first { $0.name == "name" }?.value == HotspotLink.name)
+        precondition(devModeItems.first { $0.name == "text" }?.value == "developer_mode")
 
         print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing, transport selection, auto-connect policy, on-device pairing policy")
     }

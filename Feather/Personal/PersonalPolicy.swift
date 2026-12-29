@@ -83,14 +83,7 @@ enum RemotePairingOnDevicePolicy {
     static let bonjourServiceType = "_remotepairing-pairable-host._tcp."
     static let bonjourDomain = "local."
     static let defaultHostName = "SignOs"
-    // iOS 18+ marks `settings-navigation://` and `prefs:` private for third-party apps;
-    // `App-Prefs:` opens the Settings root (instead of this app's own settings page) and
-    // honors subpaths on versions that allow it.
-    static let settingsLaunchURLs = [
-        "App-Prefs:Privacy&path=DEVELOPER_MODE",
-        "App-Prefs:root=Privacy",
-        "App-Prefs:",
-    ]
+    static let developerModePrefsURL = "prefs:root=Privacy&path=DeveloperModeController"
 
     static func isSupported(majorVersion: Int) -> Bool {
         majorVersion >= minimumIOSMajorVersion
@@ -207,7 +200,7 @@ struct PersonalProfile {
 
 enum HotspotLink {
     static let name = "SignOs 连接助手"
-    enum Action: String { case on, off, restart, reconnect }
+    enum Action: String { case on, off, restart, reconnect, developerMode = "developer_mode" }
     enum Reply: String, CaseIterable { case success, cancel, error }
 
     struct Callback {
@@ -243,6 +236,18 @@ enum HotspotLink {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(name + ".shortcut")
         try Data(contentsOf: resource).write(to: url, options: .atomic)
         return url
+    }
+
+    static func runURL(_ action: Action) -> URL? {
+        var parts = URLComponents()
+        parts.scheme = "shortcuts"
+        parts.host = "run-shortcut"
+        parts.queryItems = [
+            URLQueryItem(name: "name", value: name),
+            URLQueryItem(name: "input", value: "text"),
+            URLQueryItem(name: "text", value: action.rawValue),
+        ]
+        return parts.url
     }
 
     static func url(_ action: Action, token: UUID, scheme: String) -> URL? {

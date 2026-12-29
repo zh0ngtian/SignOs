@@ -47,6 +47,22 @@ def build_workflow():
     action("airplanemode.set", OnValue=False, WFOperation="Turn")
     action("conditional", GroupingIdentifier=reconnect_group, WFControlFlowMode=2)
 
+    dev_mode_group = str(uuid.uuid4()).upper()
+    action("conditional", GroupingIdentifier=dev_mode_group, WFControlFlowMode=0, WFCondition=4,
+           WFInput=command_output, WFConditionalActionString=dict(
+               WFSerializationType="WFTextTokenString", Value=dict(string="developer_mode"),
+           ))
+    url_id = str(uuid.uuid4()).upper()
+    action("url", UUID=url_id, WFURLActionURL="prefs:root=Privacy&path=DeveloperModeController")
+    action("openurl", WFInput=dict(
+        WFSerializationType="WFTextTokenString",
+        Value=dict(
+            string="\ufffc",
+            attachmentsByRange={"{0, 1}": dict(Type="ActionOutput", OutputName="URL", OutputUUID=url_id)},
+        ),
+    ))
+    action("conditional", GroupingIdentifier=dev_mode_group, WFControlFlowMode=2)
+
     return dict(WFWorkflowActions=actions, WFWorkflowHasShortcutInputVariables=True,
                 WFWorkflowIcon=dict(WFWorkflowIconStartColor=463140863, WFWorkflowIconGlyphNumber=59511),
                 WFWorkflowInputContentItemClasses=["WFStringContentItem"], WFWorkflowTypes=[],

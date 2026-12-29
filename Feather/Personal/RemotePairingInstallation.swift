@@ -16,6 +16,11 @@ final class RemotePairingInstallation: ObservableObject {
 
     private static let pairedDeviceNameKey = "SignOs.remotePairing.deviceName"
 
+    struct Event: Identifiable, Equatable {
+        let id = UUID()
+        let text: String
+    }
+
     @Published private(set) var hasImportedPair: Bool
     @Published private(set) var pairedDeviceName: String?
     @Published private(set) var waiting: UUID?
@@ -27,7 +32,7 @@ final class RemotePairingInstallation: ObservableObject {
     @Published private(set) var detail: String
     @Published private(set) var serviceCount: Int?
     @Published private(set) var udid: String?
-    @Published private(set) var events: [String] = []
+    @Published private(set) var events: [Event] = []
     @Published var missingShortcutPrompt = false
     var locked = false
     var isPairingOnDevice = false
@@ -121,7 +126,7 @@ final class RemotePairingInstallation: ObservableObject {
 
     private func record(_ message: String) {
         let stamp = Date().formatted(date: .omitted, time: .standard)
-        events.append("\(stamp)  \(message)")
+        events.append(Event(text: "\(stamp)  \(message)"))
         if events.count > 40 { events.removeFirst() }
     }
 
@@ -288,7 +293,7 @@ final class RemotePairingInstallation: ObservableObject {
         case .none:
             if isCellular && onCall && method == 1 && hasImportedPair && isAppActive && !locked && !isBusyOrInstalling && !manuallyDisconnected {
                 let note = "当前正在通话，已跳过蜂窝自动重连"
-                if events.last?.hasSuffix(note) != true {
+                if events.last?.text.hasSuffix(note) != true {
                     record(note)
                 }
             }
@@ -441,17 +446,26 @@ final class RemotePairingInstallation: ObservableObject {
 
         status = "正在建立配对隧道"
         detail = "已进入离线窗口，正在验证本机配对…"
-        do {
-            try await establishTunnel(pairBase64: pairBase64, markConnected: false)
-        } catch {
-            guard network == .offline else {
-                throw PersonalFailure("离线窗口过短，隧道未能及时建立，请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
+        let attemptDeadline = clock.now.advanced(by: .seconds(4))
+        var lastEstablishError: Error?
+        var established = false
+        while network == .offline && clock.now < attemptDeadline {
+            do {
+                try await establishTunnel(pairBase64: pairBase64, markConnected: false)
+                established = true
+                break
+            } catch {
+                lastEstablishError = error
+                guard network == .offline else { break }
+                try await Task.sleep(for: .milliseconds(150))
             }
-            try await Task.sleep(for: .milliseconds(150))
-            guard network == .offline else {
-                throw PersonalFailure("离线窗口过短，隧道未能及时建立，请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
+        }
+        if !established {
+            if network != .offline {
+                let reason = lastEstablishError?.localizedDescription ?? "隧道未能及时建立"
+                throw PersonalFailure("离线窗口过短（\(reason)），请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
             }
-            try await establishTunnel(pairBase64: pairBase64, markConnected: false)
+            throw lastEstablishError ?? PersonalFailure("配对隧道未能建立，请检查回环 VPN 与配对文件。")
         }
         detail = "隧道已建立，等待关闭飞行模式并恢复网络…"
 
