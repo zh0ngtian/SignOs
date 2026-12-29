@@ -1,20 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "5ef42a2f-1125-4dbc-affb-c2b785f125f3",
+  "batchId": "fa8df3c2-73bc-4f1a-9643-747dd592ec15",
   "language": "zh-Hans",
-  "version": "1.1.39",
-  "buildNumber": "61",
+  "version": "1.1.40",
+  "buildNumber": "62",
   "tasks": [
     {
-      "id": "signos-release-a40d3f1",
-      "sha": "a40d3f1776381e7b9a42dbb451e5e110e252f19e",
+      "id": "signos-library-sort-73557c1-20261229",
+      "sha": "73557c1ae37e12dbcfd965f4914ce39dcc5b5924",
       "changes": [
-        "个人签名与 7 天续签接入 Remote Pairing 持久隧道，选择「设备配对安装」时默认复用隧道并隐藏设置页中的免 VPN 直连入口",
-        "本地服务器模式下应用页与详情页恢复按本地包展示安装状态与版本号，并移除安装设置页中的设备直连入口",
-        "移除自动更新功能与相关设置项，保留应用页手动检查更新以及自动签名与续签流程",
-        "设备配对安装模式下支持在纯蜂窝网络且非通话状态时自动触发快捷指令重连 Remote Pairing 隧道",
-        "移除 Remote Pairing 重连后的 500ms 固定等待，并将「SignOs 连接助手」飞行模式重连等待缩短至 2 秒",
-        "移除 iOS 后台 App 刷新（BGAppRefreshTask 与 fetch 后台模式），自动续签改为仅在打开 SignOs 或通过「快捷指令」自动化时触发"
+        "应用页顶部新增排序菜单，支持按发布时间、应用名称与应用 ID 切换排序模式，并支持升序与降序切换及偏好记忆",
+        "应用页副标题同步显示当前排序方式与升降序方向，全部筛选与搜索结果共用所选排序顺序"
       ]
     }
   ]
