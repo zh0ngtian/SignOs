@@ -16,6 +16,8 @@ struct LibraryView: View {
     @ObservedObject private var retention = InstallPackageRetention.shared
     @AppStorage("Feather.installationMethod") private var installationMethod = 0
     @AppStorage("SignOs.applicationScope") private var scope = "all"
+    @AppStorage("SignOs.applicationSortOption") private var sortOptionRaw = ApplicationSortOption.releaseDate.rawValue
+    @AppStorage("SignOs.applicationSortAscending") private var sortAscending = false
     @State private var search = ""
     @State private var importing = false
     @State private var importingURL = false
@@ -28,9 +30,23 @@ struct LibraryView: View {
     @FetchRequest(entity: Imported.entity(), sortDescriptors: [NSSortDescriptor(keyPath: \Imported.date, ascending: false)], animation: .snappy)
     private var imported: FetchedResults<Imported>
 
+    private var sortOption: ApplicationSortOption {
+        ApplicationSortOption(rawValue: sortOptionRaw) ?? .releaseDate
+    }
+
+    private var sortDirectionTitle: String {
+        sortAscending ? "升序" : "降序"
+    }
+
+    private var isCustomSort: Bool {
+        sortOption != .releaseDate || sortAscending != ApplicationSortOption.releaseDate.defaultAscending
+    }
+
     private var applications: [ManagedApplication] {
         AppInventory.applications(signed.map { $0 as any AppInfoPresentable } + imported.map { $0 as any AppInfoPresentable },
-            sourceUpdateDates: updates.sourceUpdateDates)
+            sourceUpdateDates: updates.sourceUpdateDates,
+            sortOption: sortOption,
+            sortAscending: sortAscending)
     }
     private var usesDeviceStatusQuery: Bool { installationMethod != 0 }
 
@@ -76,7 +92,8 @@ struct LibraryView: View {
                 let replaceable = applications.compactMap(\.latestSigned).filter(AppOperations.isAllowed)
                 VStack(alignment: .leading, spacing: WSSpacing.sectionGap) {
                     HStack(alignment: .bottom, spacing: 10) {
-                        WSHeroHeader(eyebrow: "\(applications.count) 个应用", title: "应用")
+                        WSHeroHeader(eyebrow: "\(applications.count) 个应用 · \(sortOption.title) \(sortDirectionTitle)", title: "应用")
+                        sortMenu
                         Menu {
                             Button("从文件导入", systemImage: "folder") { importing = true }
                             Button("从 URL 导入", systemImage: "link") { importingURL = true }
@@ -236,6 +253,46 @@ struct LibraryView: View {
         if !updates.checkIssues.isEmpty { return "更新检查未完成" }
         if updates.lastCheckedDate == nil { return "尚未检查更新" }
         return "All Apps Up to Date"
+    }
+
+    private func selectSortOption(_ option: ApplicationSortOption) {
+        if sortOption == option {
+            sortAscending.toggle()
+        } else {
+            sortOptionRaw = option.rawValue
+            sortAscending = option.defaultAscending
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Section("排序方式") {
+                Picker("排序方式", selection: Binding(
+                    get: { sortOption },
+                    set: { selectSortOption($0) }
+                )) {
+                    ForEach(ApplicationSortOption.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+            Section("排序方向") {
+                Picker("排序方向", selection: $sortAscending) {
+                    Text("降序").tag(false)
+                    Text("升序").tag(true)
+                }
+                .pickerStyle(.inline)
+            }
+        } label: {
+            Image(systemName: "arrow.up.arrow.down")
+                .font(.body.weight(.semibold))
+                .foregroundStyle(isCustomSort ? Color.accentColor : Color.secondary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(WSSurface.card))
+        }
+        .accessibilityLabel("排序方式：\(sortOption.title) \(sortDirectionTitle)")
+        .accessibilityIdentifier("library-sort-button")
     }
 
     private var searchBar: some View {

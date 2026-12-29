@@ -153,6 +153,46 @@ struct UpdateManagerRegression {
         let sameName = LocalApp(uuid: "same-name", name: "Alpha", identifier: "com.example.alpha")
         let equalDates = [older.identifier!: Date(timeIntervalSince1970: 100), sameName.identifier!: Date(timeIntervalSince1970: 100)]
         precondition(AppInventory.applications([older, sameName], sourceUpdateDates: equalDates).map(\.id) == [sameName.identifier!, older.identifier!], "Equal dates and names have a stable Bundle ID order")
+        let releaseDates = [
+            older.identifier!: Date(timeIntervalSince1970: 100),
+            newer.identifier!: Date(timeIntervalSince1970: 200)
+        ]
+        precondition(
+            AppInventory.applications([unknown, older, newer], sourceUpdateDates: releaseDates, sortOption: .releaseDate, sortAscending: true).map(\.id)
+                == [older.identifier!, newer.identifier!, unknown.identifier!],
+            "Release date ascending puts oldest first and keeps undated apps last"
+        )
+        precondition(
+            AppInventory.applications([unknown, older, newer], sourceUpdateDates: releaseDates, sortOption: .releaseDate, sortAscending: false).map(\.id)
+                == [newer.identifier!, older.identifier!, unknown.identifier!],
+            "Release date descending puts newest first and keeps undated apps last"
+        )
+        let mixedCase = LocalApp(uuid: "mixed-case", name: "beta", identifier: "com.Example.beta")
+        precondition(
+            AppInventory.applications([newer, mixedCase, older, sameName, unknown], sourceUpdateDates: releaseDates, sortOption: .name, sortAscending: true).map(\.id)
+                == [unknown.identifier!, sameName.identifier!, older.identifier!, mixedCase.identifier!, newer.identifier!],
+            "Name ascending sorts naturally and breaks ties by Bundle ID ascending"
+        )
+        precondition(
+            AppInventory.applications([newer, mixedCase, older, sameName, unknown], sourceUpdateDates: releaseDates, sortOption: .name, sortAscending: false).map(\.id)
+                == [newer.identifier!, mixedCase.identifier!, older.identifier!, sameName.identifier!, unknown.identifier!],
+            "Name descending reverses natural name order and tie-breakers"
+        )
+        let numericID2 = LocalApp(uuid: "num-2", name: "Zed", identifier: "com.example.app2")
+        let numericID10 = LocalApp(uuid: "num-10", name: "Ace", identifier: "com.example.app10")
+        precondition(
+            AppInventory.applications([numericID10, mixedCase, older, numericID2], sourceUpdateDates: releaseDates, sortOption: .identifier, sortAscending: true).map(\.id)
+                == [numericID2.identifier!, numericID10.identifier!, mixedCase.identifier!, older.identifier!],
+            "Bundle ID ascending uses natural case-insensitive ordering"
+        )
+        precondition(
+            AppInventory.applications([numericID10, mixedCase, older, numericID2], sourceUpdateDates: releaseDates, sortOption: .identifier, sortAscending: false).map(\.id)
+                == [older.identifier!, mixedCase.identifier!, numericID10.identifier!, numericID2.identifier!],
+            "Bundle ID descending reverses natural case-insensitive ordering"
+        )
+        precondition(ApplicationSortOption.releaseDate.defaultAscending == false)
+        precondition(ApplicationSortOption.name.defaultAscending == true)
+        precondition(ApplicationSortOption.identifier.defaultAscending == true)
         UserDefaults.standard.set(SourcePolicy.keys(url: source.sourceURL, identifier: officialID), forKey: "SignOs.disabledSources")
         manager.sourceAvailabilityChanged()
         precondition(manager.sourceUpdateDates.isEmpty, "Disabled sources must not contribute publication dates")
