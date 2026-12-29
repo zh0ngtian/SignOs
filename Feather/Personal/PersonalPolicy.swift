@@ -60,7 +60,6 @@ enum RemotePairingAutoConnectPolicy {
         isWiFiOrOffline: Bool,
         isAppActive: Bool,
         isLocked: Bool,
-        isOnActiveCall: Bool,
         isBusyOrInstalling: Bool,
         manuallyDisconnected: Bool,
         inCooldown: Bool
@@ -71,7 +70,7 @@ enum RemotePairingAutoConnectPolicy {
         if isWiFiOrOffline {
             return .silentDirect
         }
-        if isCellular, isAppActive, !isOnActiveCall {
+        if isCellular, isAppActive {
             return .cellularShortcut
         }
         return .none

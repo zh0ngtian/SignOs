@@ -609,7 +609,7 @@ async fn connect(q: &Value) -> Result<Value, Report> {
     .await
     .map_err(|_| report!(Message("Remote Pairing 配对验证超时，请检查 VPN 与配对文件")))?
     .context(Message(
-        "Remote Pairing 配对验证失败。请确认配对文件有效；纯蜂窝网络下需通过飞行模式重连。",
+        "Remote Pairing 配对验证失败。请确认配对文件有效；纯蜂窝网络下需通过短暂关闭蜂窝数据重连。",
     ))?;
     drop(pairing);
 

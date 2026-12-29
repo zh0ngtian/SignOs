@@ -42,9 +42,9 @@ def build_workflow():
            WFInput=command_output, WFConditionalActionString=dict(
                WFSerializationType="WFTextTokenString", Value=dict(string="reconnect"),
            ))
-    action("airplanemode.set", OnValue=True, WFOperation="Turn")
-    action("delay", WFDelayTime=2)
-    action("airplanemode.set", OnValue=False, WFOperation="Turn")
+    action("cellulardata.set", OnValue=False, operation="set")
+    action("delay", WFDelayTime=3)
+    action("cellulardata.set", OnValue=True, operation="set")
     action("conditional", GroupingIdentifier=reconnect_group, WFControlFlowMode=2)
 
     dev_mode_group = str(uuid.uuid4()).upper()

@@ -118,7 +118,7 @@ struct TunnelView: View {
 			} header: {
 				Text("Remote Pairing 隧道")
 			} footer: {
-				Text("通过回环 VPN（Quantumult X 或 LocalDevVPN）连接本机 10.7.0.1:49152。Wi-Fi 下静默直连；纯蜂窝网络下只要当前不在通话，打开应用或回前台时会自动调用「\(HotspotLink.name)」开启飞行模式约 2 秒完成配对认证并恢复蜂窝，通话期间不会自动触发。隧道建立后可持续复用。")
+				Text("通过回环 VPN（Quantumult X 或 LocalDevVPN）连接本机 10.7.0.1:49152。Wi-Fi 下静默直连；纯蜂窝网络下打开应用或回前台时会自动调用「\(HotspotLink.name)」短暂关闭蜂窝数据约 3 秒完成重连并恢复蜂窝，不影响通话与蓝牙。隧道建立后可持续复用。")
 			}
 
 			Section {
@@ -190,7 +190,7 @@ struct TunnelView: View {
 			} header: {
 				Text("连接助手与回环 VPN")
 			} footer: {
-				Text("「\(HotspotLink.name)」已合并个人热点控制、飞行模式重连与直达开发者模式跳转。存储到“文件”并打开添加，保留原名即可。如使用 Quantumult X，保持开启本机回环即可，无需另行切换 LocalDevVPN。")
+				Text("「\(HotspotLink.name)」已合并个人热点控制、蜂窝数据重连与直达开发者模式跳转。存储到“文件”并打开添加，保留原名即可。如使用 Quantumult X，保持开启本机回环即可，无需另行切换 LocalDevVPN。")
 			}
 
 			if !remote.events.isEmpty {
@@ -208,6 +208,11 @@ struct TunnelView: View {
 				isLocalDevVpnAvailable = UIApplication.shared.canOpenURL(url)
 			} else {
 				isLocalDevVpnAvailable = false
+			}
+		}
+		.onChange(of: remote.connected) { _, isConnected in
+			if isConnected {
+				info = ""
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-"""Verify that the packaged connection helper requests explicit hotspot and airplane-mode states."""
+"""Verify that the packaged connection helper requests explicit hotspot, cellular-data, and developer-mode actions."""
 
 import plistlib
 import unittest
@@ -25,11 +25,11 @@ class HotspotShortcutTests(unittest.TestCase):
                 self.assertEqual(parameters["operation"], "set")
                 self.assertIs(type(parameters["OnValue"]), bool)
                 branches[command].append(("hotspot", parameters["OnValue"]))
-            elif kind == "is.workflow.actions.airplanemode.set":
+            elif kind == "is.workflow.actions.cellulardata.set":
                 self.assertIn(command, branches)
-                self.assertEqual(parameters["WFOperation"], "Turn")
+                self.assertEqual(parameters["operation"], "set")
                 self.assertIs(type(parameters["OnValue"]), bool)
-                branches[command].append(("airplane", parameters["OnValue"]))
+                branches[command].append(("cellular", parameters["OnValue"]))
             elif kind == "is.workflow.actions.delay":
                 self.assertIn(command, branches)
                 branches[command].append(("delay", parameters["WFDelayTime"]))
@@ -44,7 +44,7 @@ class HotspotShortcutTests(unittest.TestCase):
             "on": [("hotspot", True)],
             "off": [("hotspot", False)],
             "restart": [("hotspot", False), ("delay", 1), ("hotspot", True)],
-            "reconnect": [("airplane", True), ("delay", 2), ("airplane", False)],
+            "reconnect": [("cellular", False), ("delay", 3), ("cellular", True)],
             "developer_mode": [
                 ("url", "prefs:root=Privacy&path=DeveloperModeController"),
                 ("openurl", True),

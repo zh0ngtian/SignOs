@@ -1,4 +1,3 @@
-import CallKit
 import Network
 import UIKit
 
@@ -39,7 +38,6 @@ final class RemotePairingInstallation: ObservableObject {
 
     private var callback: HotspotLink.Callback?
     private let monitor = NWPathMonitor()
-    private let callObserver = CXCallObserver()
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
     private var silentConnecting = false
     private var manuallyDisconnected = false
@@ -47,10 +45,6 @@ final class RemotePairingInstallation: ObservableObject {
     private var lastCellularAutoAttempt: Date?
     private var scheme: String {
         Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
-    }
-
-    var isOnActiveCall: Bool {
-        callObserver.calls.contains { !$0.hasEnded }
     }
 
     private init() {
@@ -274,8 +268,6 @@ final class RemotePairingInstallation: ObservableObject {
             }
             return false
         }()
-        let onCall = isOnActiveCall
-
         let action = RemotePairingAutoConnectPolicy.action(
             installationMethod: method,
             hasImportedPair: hasImportedPair,
@@ -283,7 +275,6 @@ final class RemotePairingInstallation: ObservableObject {
             isWiFiOrOffline: isWiFiOrOffline,
             isAppActive: isAppActive,
             isLocked: locked,
-            isOnActiveCall: onCall,
             isBusyOrInstalling: isBusyOrInstalling,
             manuallyDisconnected: manuallyDisconnected,
             inCooldown: inCooldown
@@ -291,12 +282,6 @@ final class RemotePairingInstallation: ObservableObject {
 
         switch action {
         case .none:
-            if isCellular && onCall && method == 1 && hasImportedPair && isAppActive && !locked && !isBusyOrInstalling && !manuallyDisconnected {
-                let note = "当前正在通话，已跳过蜂窝自动重连"
-                if events.last?.text.hasSuffix(note) != true {
-                    record(note)
-                }
-            }
             return connected
         case .silentDirect:
             guard let pairBase64 = try? Self.pair().base64EncodedString() else { return false }
@@ -414,8 +399,8 @@ final class RemotePairingInstallation: ObservableObject {
 
         missingShortcutPrompt = false
         status = "正在调用连接助手"
-        detail = "等待飞行模式开启以建立配对隧道…"
-        record("调用 \(HotspotLink.name)（飞行模式重连）")
+        detail = "等待关闭蜂窝数据以建立配对隧道…"
+        record("调用 \(HotspotLink.name)（开关蜂窝数据重连）")
         waiting = token
         callback = nil
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "SignOsRemotePairingReconnect") {
@@ -437,11 +422,11 @@ final class RemotePairingInstallation: ObservableObject {
             if callback.isMissingShortcut { missingShortcutPrompt = true }
             try callback.checkSuccess()
             if network != .offline {
-                throw PersonalFailure("快捷指令已返回但未检测到离线窗口，请确认“\(HotspotLink.name)”已包含飞行模式动作。")
+                throw PersonalFailure("快捷指令已返回但未检测到离线窗口，请确认“\(HotspotLink.name)”已更新并包含开关蜂窝数据动作。")
             }
         }
         guard network == .offline else {
-            throw PersonalFailure("等待进入飞行模式超时。请确认已安装新版“\(HotspotLink.name)”，并检查飞行模式状态。")
+            throw PersonalFailure("等待关闭蜂窝数据超时。请确认已安装新版“\(HotspotLink.name)”，并检查蜂窝数据状态。")
         }
 
         status = "正在建立配对隧道"
@@ -456,25 +441,33 @@ final class RemotePairingInstallation: ObservableObject {
                 break
             } catch {
                 lastEstablishError = error
+                if error.localizedDescription.contains("配对验证失败") {
+                    break
+                }
                 guard network == .offline else { break }
                 try await Task.sleep(for: .milliseconds(150))
             }
         }
         if !established {
+            if lastEstablishError?.localizedDescription.contains("配对验证失败") == true,
+               let authError = lastEstablishError
+            {
+                throw authError
+            }
             if network != .offline {
                 let reason = lastEstablishError?.localizedDescription ?? "隧道未能及时建立"
                 throw PersonalFailure("离线窗口过短（\(reason)），请确认“\(HotspotLink.name)”中的等待时间不少于 2 秒。")
             }
             throw lastEstablishError ?? PersonalFailure("配对隧道未能建立，请检查回环 VPN 与配对文件。")
         }
-        detail = "隧道已建立，等待关闭飞行模式并恢复网络…"
+        detail = "隧道已建立，等待恢复蜂窝数据…"
 
         let returnDeadline = clock.now.advanced(by: .seconds(25))
         while (callback == nil || locked || UIApplication.shared.applicationState != .active) && clock.now < returnDeadline {
             try await Task.sleep(for: .milliseconds(200))
         }
         guard let callback else {
-            throw PersonalFailure("未收到连接助手返回结果，请确认飞行模式已关闭后重试。")
+            throw PersonalFailure("未收到连接助手返回结果，请确认蜂窝数据已重新开启后重试。")
         }
         if callback.isMissingShortcut { missingShortcutPrompt = true }
         try callback.checkSuccess()

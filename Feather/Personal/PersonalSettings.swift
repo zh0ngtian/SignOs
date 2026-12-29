@@ -344,7 +344,7 @@ struct DirectSettings: View {
         } header: {
             Text("个人热点与连接助手")
         } footer: {
-            Text("「\(HotspotLink.name)」同时支持个人热点控制与本地回环的飞行模式重连。将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
+            Text("「\(HotspotLink.name)」同时支持个人热点控制、本地回环的蜂窝数据重连与直达开发者模式跳转。将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
         }
         .disabled(running)
         .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {
