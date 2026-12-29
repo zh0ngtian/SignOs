@@ -1,16 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "fa8df3c2-73bc-4f1a-9643-747dd592ec15",
+  "batchId": "79332ddf-80bc-4dff-b604-c59b3cbc6407",
   "language": "zh-Hans",
-  "version": "1.1.40",
-  "buildNumber": "62",
+  "version": "1.1.41",
+  "buildNumber": "63",
   "tasks": [
     {
-      "id": "signos-library-sort-73557c1-20261229",
-      "sha": "73557c1ae37e12dbcfd965f4914ce39dcc5b5924",
+      "id": "signos-ondevice-pairing-ba7e82d-20261229",
+      "sha": "ba7e82d564d82d578f9fb22d29daff9223b1b597",
       "changes": [
-        "应用页顶部新增排序菜单，支持按发布时间、应用名称与应用 ID 切换排序模式，并支持升序与降序切换及偏好记忆",
-        "应用页副标题同步显示当前排序方式与升降序方向，全部筛选与搜索结果共用所选排序顺序"
+        "新增 iOS 27 设备端免电脑本机配对，支持本地广播 Remote Pairing 服务、后台保活与通知推送 6 位配对码",
+        "优化本地回环页面未配对状态展示与引导弹窗，支持输错配对码后自动恢复监听并保留广播",
+        "将安装方式「设备配对安装」及相关引导文案统一更名为「本地回环」"
       ]
     }
   ]
