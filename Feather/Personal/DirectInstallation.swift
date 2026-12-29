@@ -133,14 +133,19 @@ final class DirectInstallation: ObservableObject {
         guard !Task.isCancelled else { return }
         let query = UUID()
         installationQuery = query
-        guard !identifiers.isEmpty else {
+        let method = UserDefaults.standard.integer(forKey: "Feather.installationMethod")
+        guard method != 0, !identifiers.isEmpty else {
             installedApplications = .init()
             return
         }
 
         let snapshot: DeviceInstallationSnapshot
-        if let applications = await RemotePairingInstallation.shared.queryInstalledApplications(for: identifiers) {
-            snapshot = DeviceInstallationSnapshot(queriedIdentifiers: identifiers, applications: applications)
+        if method == 1 {
+            if let applications = await RemotePairingInstallation.shared.queryInstalledApplications(for: identifiers) {
+                snapshot = DeviceInstallationSnapshot(queriedIdentifiers: identifiers, applications: applications)
+            } else {
+                snapshot = .init()
+            }
         } else {
             do {
                 let link = try await connect(interactive: false)

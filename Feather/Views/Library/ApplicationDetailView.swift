@@ -19,6 +19,7 @@ struct ApplicationDetailView: View {
     @ObservedObject private var checker = AutoUpdateManager.shared
     @ObservedObject private var retention = InstallPackageRetention.shared
     @ObservedObject private var personal = PersonalSigning.shared
+    @AppStorage("Feather.installationMethod") private var installationMethod = 0
     @State private var signing: AnyApp?
     @State private var installing: AnyApp?
     @State private var inspectingPackage: AnyApp?
@@ -61,10 +62,13 @@ struct ApplicationDetailView: View {
         return nil
     }
     private var isBusy: Bool { activeDownload != nil || activeTaskLabel != nil }
+    private var usesDeviceStatusQuery: Bool { installationMethod != 0 }
 
     var body: some View {
         let identifier = currentIdentifier
-        let status = direct.installedApplications.status(for: identifier)
+        let status: DeviceInstallationSnapshot.Status = usesDeviceStatusQuery
+            ? direct.installedApplications.status(for: identifier)
+            : .unknown
         let globalAutoUpdateEnabled = AutoUpdateManager.shared.isAutoUpdateEnabled
         let isCheckingUpdates = checker.isAutoChecking || updates.isChecking
         Form {
@@ -72,13 +76,19 @@ struct ApplicationDetailView: View {
                 let originalIdentifier = AppOperations.originalIdentifier(for: application.primary) ?? identifier
                 let configuredBundleID = AppBundleIdentifierPreferences.shared.identifier(for: originalIdentifier)
                 let showPersonalSection = personal.configured || personal.records[identifier] != nil
+                let statusLabel = direct.installedApplications.displayLabel(
+                    for: identifier,
+                    installationMethod: installationMethod,
+                    hasSignedPackage: application.latestSigned != nil,
+                    localVersion: application.primary.version
+                )
 
                 Section {
                     HStack(spacing: 14) {
                         FRAppIconView(app: application.primary, size: 64)
                         VStack(alignment: .leading, spacing: 5) {
                             Text(application.primary.name ?? identifier).font(.headline)
-                            Text(status.label).foregroundStyle(.secondary)
+                            Text(statusLabel).foregroundStyle(.secondary)
                                 .accessibilityIdentifier("application-detail-installation-status")
                             Text(AppOperations.sourceName(application.primary)).font(.caption).foregroundStyle(.secondary)
                         }
@@ -213,8 +223,8 @@ struct ApplicationDetailView: View {
         }
         .navigationTitle(application?.primary.name ?? "应用详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(identifier)|\(remote.connected)|\(remote.busy)|\(remote.installing)") {
-            guard !remote.busy, !remote.installing, !direct.installing else { return }
+        .task(id: "\(identifier)|\(installationMethod)|\(remote.connected)|\(remote.busy)|\(remote.installing)") {
+            guard usesDeviceStatusQuery, !remote.busy, !remote.installing, !direct.installing else { return }
             if direct.installedApplications.status(for: identifier) == .unknown {
                 await direct.refreshInstalledApplications(for: [identifier])
             }

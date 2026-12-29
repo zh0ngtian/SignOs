@@ -12,6 +12,48 @@ struct DeviceInstallationSnapshotRegression {
         precondition(snapshot.status(for: "example.missing") == .notInstalled)
         precondition(snapshot.status(for: "example.new") == .unknown)
         precondition(DeviceInstallationSnapshot().status(for: "example.clone") == .unknown)
-        print("PASS: live installation status, version, missing metadata, and unavailable lookup")
+
+        // Local server mode (method == 0) uses local signed package state & version instead of device queries.
+        precondition(
+            DeviceInstallationSnapshot().displayLabel(
+                for: "example.clone",
+                installationMethod: 0,
+                hasSignedPackage: true,
+                localVersion: "2.0.1"
+            ) == "已安装 · 2.0.1"
+        )
+        precondition(
+            DeviceInstallationSnapshot().displayLabel(
+                for: "example.clone",
+                installationMethod: 0,
+                hasSignedPackage: false,
+                localVersion: "2.0.1"
+            ) == "待安装 · 2.0.1"
+        )
+        precondition(
+            DeviceInstallationSnapshot().displayLabel(
+                for: "example.clone",
+                installationMethod: 0,
+                hasSignedPackage: true,
+                localVersion: ""
+            ) == "已安装 · 未知版本"
+        )
+        precondition(
+            snapshot.displayLabel(
+                for: "example.clone",
+                installationMethod: 1,
+                hasSignedPackage: false,
+                localVersion: "2.0.1"
+            ) == "已安装 · 1.2.3（构建 45）"
+        )
+        precondition(
+            DeviceInstallationSnapshot().displayLabel(
+                for: "example.clone",
+                installationMethod: 2,
+                hasSignedPackage: true,
+                localVersion: "2.0.1"
+            ) == "无法确认安装状态"
+        )
+        print("PASS: live installation status, version, missing metadata, local server fallback, and unavailable lookup")
     }
 }

@@ -14,6 +14,7 @@ struct LibraryView: View {
     @ObservedObject private var access = SourceAccessManager.shared
     @ObservedObject private var checker = AutoUpdateManager.shared
     @ObservedObject private var retention = InstallPackageRetention.shared
+    @AppStorage("Feather.installationMethod") private var installationMethod = 0
     @AppStorage("SignOs.applicationScope") private var scope = "all"
     @State private var search = ""
     @State private var importing = false
@@ -31,7 +32,12 @@ struct LibraryView: View {
         AppInventory.applications(signed.map { $0 as any AppInfoPresentable } + imported.map { $0 as any AppInfoPresentable },
             sourceUpdateDates: updates.sourceUpdateDates)
     }
+    private var usesDeviceStatusQuery: Bool { installationMethod != 0 }
+
     private func isPending(_ application: ManagedApplication) -> Bool {
+        if !usesDeviceStatusQuery {
+            return application.latestSigned == nil
+        }
         let status = direct.installedApplications.status(for: application.id)
         return status == .notInstalled || (status == .unknown && application.latestSigned == nil)
     }
@@ -61,7 +67,8 @@ struct LibraryView: View {
     var body: some View {
         let filtered = self.filtered
         let query = InstallationQuery(identifiers: Set(applications.compactMap(\.deviceIdentifier)),
-            canQuery: scenePhase == .active && !direct.installing && !remote.installing && !remote.busy,
+            canQuery: usesDeviceStatusQuery && scenePhase == .active && !direct.installing && !remote.installing && !remote.busy,
+            installationMethod: installationMethod,
             remoteConnected: remote.connected,
             refreshID: installationRefreshID)
         NavigationStack {
@@ -214,6 +221,7 @@ struct LibraryView: View {
     private struct InstallationQuery: Equatable {
         let identifiers: Set<String>
         let canQuery: Bool
+        let installationMethod: Int
         let remoteConnected: Bool
         let refreshID: UUID
     }
@@ -250,7 +258,15 @@ struct LibraryView: View {
     private func applicationCard(_ application: ManagedApplication) -> some View {
         let app = application.primary
         let update = updates.update(for: app)
-        let status = direct.installedApplications.status(for: application.id)
+        let status: DeviceInstallationSnapshot.Status = usesDeviceStatusQuery
+            ? direct.installedApplications.status(for: application.id)
+            : .unknown
+        let statusLabel = direct.installedApplications.displayLabel(
+            for: application.id,
+            installationMethod: installationMethod,
+            hasSignedPackage: application.latestSigned != nil,
+            localVersion: app.version
+        )
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 13) {
                 FRAppIconView(app: app, size: 57)
@@ -260,14 +276,19 @@ struct LibraryView: View {
                         Text("个人签名 · \(record.expires.formatted(date: .abbreviated, time: .omitted)) 到期")
                             .font(.caption).foregroundStyle(record.expires.timeIntervalSinceNow < personal.threshold ? Color.orange : Color.secondary)
                     }
-                    Text(status.label)
+                    Text(statusLabel)
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("application-installation-status-\(application.id)")
                     Text(AppOperations.sourceName(app) + (AppOperations.sourceStatus(app).map { " · " + $0 } ?? ""))
                         .font(.caption).foregroundStyle(.secondary)
                     if let update {
-                        Text("软件源版本 \(update.remoteVersion) · \(update.sourceProvenance.sourceRepositoryName ?? "软件源")")
-                            .font(.caption).foregroundStyle(Color.accentColor)
+                        if usesDeviceStatusQuery {
+                            Text("软件源版本 \(update.remoteVersion) · \(update.sourceProvenance.sourceRepositoryName ?? "软件源")")
+                                .font(.caption).foregroundStyle(Color.accentColor)
+                        } else {
+                            Text("\(app.version ?? "") → \(update.remoteVersion) · \(update.sourceProvenance.sourceRepositoryName ?? "软件源")")
+                                .font(.caption).foregroundStyle(Color.accentColor)
+                        }
                         if cached(update) { Text("新版已下载").font(.caption).foregroundStyle(.secondary) }
                     }
                     if let cert = Storage.shared.getCertificate(from: app), !AppOperations.isValid(cert) {

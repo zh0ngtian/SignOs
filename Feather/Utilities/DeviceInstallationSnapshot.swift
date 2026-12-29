@@ -35,4 +35,17 @@ struct DeviceInstallationSnapshot {
         guard queriedIdentifiers.contains(identifier) else { return .unknown }
         return applications[identifier].map(Status.installed) ?? .notInstalled
     }
+
+    func displayLabel(
+        for identifier: String,
+        installationMethod: Int,
+        hasSignedPackage: Bool,
+        localVersion: String?
+    ) -> String {
+        if installationMethod == 0 {
+            let version = localVersion.flatMap { $0.isEmpty ? nil : $0 } ?? "未知版本"
+            return "\(hasSignedPackage ? "已安装" : "待安装") · \(version)"
+        }
+        return status(for: identifier).label
+    }
 }

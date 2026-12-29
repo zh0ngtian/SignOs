@@ -11,7 +11,6 @@ import NimbleViews
 // MARK: - View
 struct InstallationView: View {
 	@AppStorage("Feather.installationMethod") private var _installationMethod: Int = 0
-	@ObservedObject private var _direct = DirectInstallation.shared
 
 	private let _installationMethods: [String] = [
 		.localized("Server"),
@@ -38,24 +37,6 @@ struct InstallationView: View {
 				TunnelView()
             } else if _installationMethod == 2 {
                 DirectSettings()
-			}
-
-			if _installationMethod == 0 {
-				Section {
-					NavigationLink {
-						DirectConnectionSettingsView()
-					} label: {
-						LabeledContent("免 VPN 直连与热点") {
-							Text(_direct.hasImportedPair ? "已导入配对文件" : "未配置")
-								.font(.caption)
-								.foregroundStyle(_direct.hasImportedPair ? Color.green : Color.secondary)
-						}
-					}
-				} header: {
-					Text("设备直连（状态检测与个人签名共用）")
-				} footer: {
-					Text("使用本地服务器安装时，可在这里统一管理 Lockdown 配对文件与连接助手，供应用页安装状态查询与个人签名共用。")
-				}
 			}
 		}
 		.animation(.smooth, value: _installationMethod)
