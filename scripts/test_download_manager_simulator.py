@@ -40,6 +40,9 @@ def main():
             "Feather/Utilities/SourcePolicy.swift", "Feather/Utilities/AppLogStore.swift",
             "Feather/Utilities/AppLogger.swift", "Feather/Backend/Download/Download.swift",
             "Feather/Utilities/SourceSigningChoice.swift",
+            "Feather/Backend/CloudSource/CloudSourceModels.swift",
+            "Feather/Backend/CloudSource/CloudSourceCredentials.swift",
+            "Feather/Backend/CloudSource/CloudSourceAuth.swift",
             "Feather/Backend/Observable/DownloadManager.swift", "Tests/DownloadManagerSimulatorRegression.swift"]]
         subprocess.run(["xcrun", "swiftc", "-module-cache-path", str(output / "ModuleCache"),
                         "-sdk", sdk, "-target", f"{arch}-apple-ios17.0-simulator", *sources, "-o", str(binary)],

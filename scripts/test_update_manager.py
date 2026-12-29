@@ -41,7 +41,7 @@ def main():
                             "Feather/Utilities/SourceRepositoryIdentity.swift", "Feather/Utilities/SourceSubscriptionIdentity.swift",
                             "Feather/Backend/Storage/Storage+SourceMetadata.swift", "Feather/Backend/Observable/UpdateManager.swift",
                             "Feather/Backend/CloudSource/CloudSourceModels.swift", "Feather/Backend/CloudSource/CloudSourceStore.swift",
-                            "Feather/Backend/CloudSource/CloudSourceCredentials.swift",
+                            "Feather/Backend/CloudSource/CloudSourceCredentials.swift", "Feather/Backend/CloudSource/CloudSourceAuth.swift",
                             "NimbleKit/Sources/NimbleExtensions/String/String+localized.swift",
                             "Tests/UpdateManagerRegression.swift"]], "-o", str(binary)], check=True, env=env)
         subprocess.run(["xcrun", "xcstringstool", "compile", str(ROOT / "Feather/Resources/Localizable.xcstrings"),

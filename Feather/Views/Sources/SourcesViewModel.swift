@@ -87,12 +87,19 @@ final class SourcesViewModel: ObservableObject {
     func refreshSource(_ source: AltSource) async throws {
         guard let url = source.sourceURL else { throw URLError(.badURL) }
         let revision = _revision
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+        let (data, response) = try await URLSession.shared.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let authInvalid = CloudSourceAuth.isInvalidAuthResponse(response)
+        if authInvalid { CloudSourceAuth.markAuthInvalid(for: url) }
+        else { CloudSourceAuth.clearAuthInvalid(for: url) }
         let repository = try JSONDecoder().decode(ASRepository.self, from: data)
         try Task.checkCancellation()
         guard _revision == revision, !source.isDeleted, source.managedObjectContext != nil else { return }
+        if authInvalid {
+            let notice = CloudSourceAuth.invalidAuthMessage(for: source.name ?? url.host)
+            if !sourceRefreshIssues.contains(notice) { sourceRefreshIssues.append(notice) }
+        }
         source.iconURL = repository.currentIconURL
         Storage.shared.saveContext()
         var dates = UserDefaults.standard.dictionary(forKey: "SignOs.sourceRefreshDates") as? [String: Date] ?? [:]
@@ -126,30 +133,33 @@ final class SourcesViewModel: ObservableObject {
 			let endIndex = min(startIndex + batchSize, sourcesArray.count)
 			let batch = sourcesArray[startIndex..<endIndex]
 			
-			let batchResults = await withTaskGroup(of: (AltSource, ASRepository?).self, returning: [AltSource: ASRepository].self) { group in
+			let batchResults = await withTaskGroup(of: (AltSource, ASRepository?, Bool).self, returning: [(AltSource, ASRepository, Bool)].self) { group in
 				for source in batch {
 					group.addTask {
 						guard let url = source.sourceURL else {
-							return (source, nil)
+							return (source, nil, false)
 						}
-						
-						return await withCheckedContinuation { continuation in
-							self._dataService.fetch(from: url) { (result: RepositoryDataHandler) in
-								switch result {
-								case .success(let repo):
-									continuation.resume(returning: (source, repo))
-								case .failure(_):
-									continuation.resume(returning: (source, nil))
-								}
+						do {
+							let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+							let (data, response) = try await URLSession.shared.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
+							guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+								return (source, nil, false)
 							}
+							let authInvalid = CloudSourceAuth.isInvalidAuthResponse(response)
+							if authInvalid { CloudSourceAuth.markAuthInvalid(for: url) }
+							else { CloudSourceAuth.clearAuthInvalid(for: url) }
+							let repo = try JSONDecoder().decode(ASRepository.self, from: data)
+							return (source, repo, authInvalid)
+						} catch {
+							return (source, nil, false)
 						}
 					}
 				}
 				
-				var results = [AltSource: ASRepository]()
-				for await (source, repo) in group {
+				var results: [(AltSource, ASRepository, Bool)] = []
+				for await (source, repo, authInvalid) in group {
 					if let repo {
-						results[source] = repo
+						results.append((source, repo, authInvalid))
 					}
 				}
 				return results
@@ -159,8 +169,12 @@ final class SourcesViewModel: ObservableObject {
 				// An update check may have synchronized newer data while this fetch was running.
 				guard self._revision == revision else { return }
 				var didUpdateIcon = false
-				for (source, repo) in batchResults {
+				for (source, repo, authInvalid) in batchResults {
 					guard !source.isDeleted, source.managedObjectContext != nil else { continue }
+					if authInvalid {
+						let notice = CloudSourceAuth.invalidAuthMessage(for: source.name ?? source.sourceURL?.host)
+						if !self.sourceRefreshIssues.contains(notice) { self.sourceRefreshIssues.append(notice) }
+					}
 					if source.iconURL != repo.currentIconURL {
 						source.iconURL = repo.currentIconURL
 						didUpdateIcon = true

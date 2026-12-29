@@ -37,6 +37,7 @@ def main():
         sources = [
             "Feather/Views/Sources/SourcesViewModel.swift", "Feather/Utilities/SourceSynchronization.swift",
             "Feather/Utilities/SourcePolicy.swift", "Feather/Backend/CloudSource/CloudSourceModels.swift",
+            "Feather/Backend/CloudSource/CloudSourceAuth.swift",
             "Feather/Backend/CloudSource/CloudSourceStore.swift",
             "NimbleKit/Sources/NimbleExtensions/String/String+localized.swift", "Tests/SourceRefreshRegression.swift",
         ]

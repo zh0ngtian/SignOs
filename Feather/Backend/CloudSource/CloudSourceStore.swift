@@ -26,15 +26,22 @@ final class CloudSourceStore {
             self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
             try await self.load()
             try CloudSourceCredentials.save(self.token, for: endpoint)
+            CloudSourceAuth.clearAuthInvalid(for: endpoint)
+            self.onAuthChanged?()
         }
     }
 
     func disconnect() {
-        if let endpoint { CloudSourceCredentials.remove(for: endpoint) }
+        if let endpoint {
+            CloudSourceCredentials.remove(for: endpoint)
+            CloudSourceAuth.clearAuthInvalid(for: endpoint)
+            CloudSourceAuth.clearProtectedIcons(for: endpoint)
+        }
         snapshot = nil
         token = ""
         endpoint = nil
         expectedIdentifier = nil
+        onAuthChanged?()
     }
 
     func refresh() async { await perform { try await self.load() } }
@@ -108,6 +115,7 @@ final class CloudSourceStore {
         await perform {
             _ = try await self.request("POST", "/api/entries/\(entry.id)/confirm", body: ["revision": self.snapshot?.revision ?? 0])
             try await self.load()
+            self.onAuthChanged?()
         }
     }
 
@@ -149,6 +157,7 @@ final class CloudSourceStore {
 
     var onEntryDeleted: ((CloudSourceEntry, URL?, String?) -> Void)?
     var onBackupRestored: ((URL?, String?) -> Void)?
+    var onAuthChanged: (() -> Void)?
 
     func delete(_ entry: CloudSourceEntry) async {
         await perform {
@@ -182,7 +191,11 @@ final class CloudSourceStore {
         await perform {
             _ = try await self.request("POST", "/api/token", body: ["token": newToken])
             self.token = newToken
-            if let endpoint = self.endpoint { try CloudSourceCredentials.save(newToken, for: endpoint) }
+            if let endpoint = self.endpoint {
+                try CloudSourceCredentials.save(newToken, for: endpoint)
+                CloudSourceAuth.clearAuthInvalid(for: endpoint)
+            }
+            self.onAuthChanged?()
             succeeded = true
         }
         return succeeded ? newToken : nil

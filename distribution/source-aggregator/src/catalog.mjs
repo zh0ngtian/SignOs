@@ -14,6 +14,8 @@ const HISTORY_LIMIT = 20;
 const terminal = new Set(['succeeded', 'failed', 'superseded']);
 const ICON_EXTRACTION_VERSION = 1;
 const tokenHash = async token => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))].map(x => x.toString(16).padStart(2, '0')).join('');
+const isPrivateVersion = version => Boolean(version?.privateAsset);
+const isPrivateEntry = entry => isPrivateVersion(entry?.current);
 
 export class Catalog extends DurableObject {
   constructor(ctx, env) {
@@ -110,25 +112,27 @@ export class Catalog extends DurableObject {
     return inspection;
   }
 
-  publicDocument(origin, legacyOnly = false) {
+  publicDocument(origin, legacyOnly = false, includePrivate = false) {
     const settings = this.data.settings;
     const iconURL = `${origin}/icon.png?v=app-store-ios27-84960d13`;
+    const allowPrivate = includePrivate && !legacyOnly;
     return {
       name: settings.name, identifier: settings.identifier, description: settings.description,
       subtitle: 'GitHub Release 与 IPA 聚合', sourceURL: `${origin}/sources/${settings.id}.json${legacyOnly ? '?legacy=1' : ''}`,
       iconURL, sourceicon: iconURL, news: [],
-      apps: this.data.entries.filter(e => e.published && e.current && (!legacyOnly || e.presentation?.legacyDefault === true)).map(sourceEntry).map(entry => {
+      apps: this.data.entries.filter(e => e.published && e.current && (!legacyOnly || e.presentation?.legacyDefault === true) && (allowPrivate || !isPrivateEntry(e))).map(sourceEntry).map(entry => {
         const current = entry.current;
         const version = v => ({ version: v.metadata.version, ...(v.metadata.buildVersion ? { buildVersion: v.metadata.buildVersion } : {}),
           date: v.date, localizedDescription: v.notes || '', downloadURL: v.privateAsset ? `${origin}${privateDownloadPath(entry.id, v.privateAsset)}` : v.downloadURL, size: v.inspection.fullBytes,
           ...(v.metadata.minOSVersion ? { minOSVersion: v.metadata.minOSVersion } : {}), ...(v.sha256 ? { sha256: v.sha256 } : {}) });
+        const versions = [current, ...entry.history].filter(v => allowPrivate || !isPrivateVersion(v)).slice(0, HISTORY_LIMIT + 1);
         return {
           name: current.metadata.name, bundleIdentifier: current.metadata.bundleIdentifier,
           // Independent subscription identity preserves variants with the same Bundle ID.
           appID: entry.id, legacyDefault: entry.presentation?.legacyDefault === true, developerName: entry.presentation?.developerName || (entry.config.kind === 'github' ? entry.config.repository.split('/')[0] : '原始 IPA 发布者'),
           localizedDescription: entry.presentation?.description || '', iconURL: current.inspection.icon ? `${origin}/app-icons/${current.inspection.icon.sha256}.png` : entry.presentation?.iconURL || current.iconURL || iconURL,
           ...version(current), versionDate: current.date, versionDescription: current.notes || '',
-          versions: [current, ...entry.history].slice(0, HISTORY_LIMIT + 1).map(version),
+          versions: versions.map(version),
         };
       }),
     };
@@ -139,23 +143,55 @@ export class Catalog extends DurableObject {
       const url = new URL(request.url), path = url.pathname, method = request.method;
       const icon = /^\/app-icons\/([a-f0-9]{64})\.png$/.exec(path);
       if (icon && ['GET', 'HEAD'].includes(method)) {
-        const published = this.data.entries.some(e => e.published && [e.current, ...e.history].some(v => v?.inspection?.icon?.sha256 === icon[1]));
-        const png = published ? await this.ctx.storage.get(`icon:${icon[1]}`) : null;
+        const isPublicIcon = this.data.entries.some(e => e.published && !isPrivateEntry(e) &&
+          [e.current, ...e.history].some(v => !isPrivateVersion(v) && v?.inspection?.icon?.sha256 === icon[1]));
+        const isTrackedIcon = isPublicIcon || this.data.entries.some(e => [e.current, ...e.history].some(v => v?.inspection?.icon?.sha256 === icon[1]));
+        if (!isTrackedIcon) return json({ error: { code: 'NOT_FOUND', message: '图标不存在' } }, 404);
+        if (!isPublicIcon && !await this.authorized(request)) {
+          return new Response(JSON.stringify({ error: { code: 'NOT_FOUND', message: '图标不存在' } }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' },
+          });
+        }
+        const png = await this.ctx.storage.get(`icon:${icon[1]}`);
         if (!png) return json({ error: { code: 'NOT_FOUND', message: '图标不存在' } }, 404);
-        const headers = { 'Content-Type': 'image/png', 'Content-Length': String(png.byteLength), 'Cache-Control': 'public, max-age=31536000, immutable', ETag: `"${icon[1]}"`, 'X-Content-Type-Options': 'nosniff' };
+        const headers = {
+          'Content-Type': 'image/png',
+          'Content-Length': String(png.byteLength),
+          'Cache-Control': isPublicIcon ? 'public, max-age=31536000, immutable' : 'private, no-store',
+          ETag: `"${icon[1]}"`,
+          'X-Content-Type-Options': 'nosniff',
+          ...(isPublicIcon ? {} : { Vary: 'Authorization' }),
+        };
         if (request.headers.get('If-None-Match')?.split(',').some(x => x.trim() === headers.ETag || x.trim() === '*')) return new Response(null, { status: 304, headers });
         return new Response(method === 'HEAD' ? null : png, { headers });
       }
       if (['/source.json', '/appstore', `/sources/${this.data.settings.id}.json`].includes(path) && ['GET', 'HEAD'].includes(method)) {
-        const document = this.publicDocument(url.origin, url.searchParams.get('legacy') === '1');
+        const hasAuth = request.headers.has('Authorization');
+        const authorized = hasAuth ? await this.authorized(request) : false;
+        const legacyOnly = url.searchParams.get('legacy') === '1';
+        const document = this.publicDocument(url.origin, legacyOnly, authorized);
         const raw = JSON.stringify(document), etag = `"${await tokenHash(raw)}"`;
-        const headers = { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=60', ETag: etag, 'X-Content-Type-Options': 'nosniff' };
-        if (request.headers.get('If-None-Match')?.split(',').some(x => x.trim() === etag || x.trim() === '*')) return new Response(null, { status: 304, headers });
+        const headers = {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': hasAuth ? 'private, no-store' : 'public, max-age=60',
+          Vary: 'Authorization',
+          ETag: etag,
+          'X-Content-Type-Options': 'nosniff',
+          ...(hasAuth && !authorized ? { 'X-SignOs-Auth': 'invalid' } : {}),
+        };
+        if (!(hasAuth && !authorized) && request.headers.get('If-None-Match')?.split(',').some(x => x.trim() === etag || x.trim() === '*')) return new Response(null, { status: 304, headers });
         return new Response(method === 'HEAD' ? null : raw, { headers });
       }
       const download = /^\/downloads\/([a-f0-9-]+)\/([1-9][0-9]*)\/([^/]+)$/.exec(path);
       if (download) {
         if (!['GET', 'HEAD'].includes(method)) return json({ error: { code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持' } }, 405);
+        if (!await this.authorized(request)) {
+          return new Response(JSON.stringify({ error: { code: 'UNAUTHORIZED', message: '下载私有应用需要有效的软件源管理 Token' } }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff' },
+          });
+        }
         const entry = this.entry(download[1]);
         const version = entry.published && [entry.current, ...entry.history].find(v => v?.privateAsset &&
           privateDownloadPath(entry.id, v.privateAsset) === path);

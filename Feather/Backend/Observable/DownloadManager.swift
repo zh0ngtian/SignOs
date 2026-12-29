@@ -17,7 +17,7 @@ final class DownloadManager: NSObject, ObservableObject {
         let signingChoice: SourceSigningChoice?
     }
     private let store: DownloadTransferStore?
-    private let transport = HTTPRangeTransfer()
+    private let transport = HTTPRangeTransfer(authorizationProvider: { CloudSourceAuth.authorizationHeader(for: $0, kind: .download) })
     private let limiter = DownloadTransferLimiter()
     private var engines: [UUID: SegmentedDownloadEngine] = [:]
     private var operations: [UUID: Task<Void, Never>] = [:]

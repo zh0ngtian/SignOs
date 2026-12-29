@@ -198,32 +198,37 @@ enum FR {
 			return
 		}
 		
-		NBFetchService().fetch<ASRepository>(from: url) { (result: Result<ASRepository, Error>) in
-			switch result {
-			case .success(let data):
+		Task {
+			do {
+				let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+				let (raw, response) = try await URLSession.shared.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
+				guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+					throw URLError(.badServerResponse)
+				}
+				let data = try JSONDecoder().decode(ASRepository.self, from: raw)
 				let id = data.id ?? url.absoluteString
 				
-				if !Storage.shared.sourceExists(id) {
-					Storage.shared.addSource(url, repository: data, id: id) { _ in
-						DispatchQueue.main.async {
-							competion()
+				await MainActor.run {
+					if !Storage.shared.sourceExists(id) {
+						Storage.shared.addSource(url, repository: data, id: id) { _ in
+							DispatchQueue.main.async {
+								competion()
+							}
 						}
-					}
-				} else {
-					let message = String.localized("Repository already added.")
-					if let onFailure {
-						DispatchQueue.main.async { onFailure(message) }
-					} else if !silent {
-						DispatchQueue.main.async {
+					} else {
+						let message = String.localized("Repository already added.")
+						if let onFailure {
+							onFailure(message)
+						} else if !silent {
 							UIAlertController.showAlertWithOk(title: .localized("Error"), message: message)
 						}
 					}
 				}
-			case .failure(let error):
-				if let onFailure {
-					DispatchQueue.main.async { onFailure(error.localizedDescription) }
-				} else if !silent {
-					DispatchQueue.main.async {
+			} catch {
+				await MainActor.run {
+					if let onFailure {
+						onFailure(error.localizedDescription)
+					} else if !silent {
 						UIAlertController.showAlertWithOk(title: .localized("Error"), message: error.localizedDescription)
 					}
 				}

@@ -216,9 +216,13 @@ private struct CloudSourceParseResult: View {
                 if let build = current.metadata.buildVersion { LabeledContent("构建号", value: build) }
                 if let minimum = current.metadata.minOSVersion { LabeledContent("最低 iOS", value: minimum) }
                 LabeledContent("IPA 大小", value: ByteCountFormatter.string(fromByteCount: current.inspection.fullBytes, countStyle: .file))
-                if let url = URL(string: current.downloadURL) { ShareLink(item: url) { Label("原始 IPA 下载地址", systemImage: "link") } }
+                if current.isPrivate {
+                    LabeledContent("可见范围", value: "仅持有管理 Token 的设备")
+                } else if let url = URL(string: current.downloadURL) {
+                    ShareLink(item: url) { Label("原始 IPA 下载地址", systemImage: "link") }
+                }
                 if !entry.published && entry.status == "ready" {
-                    Button("确认添加到软件源") { Task { await store.confirm(entry) } }
+                    Button(current.isPrivate ? "确认添加（仅管理员可见）" : "确认添加到软件源") { Task { await store.confirm(entry) } }
                         .disabled(store.isBusy)
                         .accessibilityIdentifier("cloud-source-confirm-\(entry.id)")
                 }

@@ -85,7 +85,17 @@ jobs:
             Feather/Backend/CloudSource/CloudSourceModels.swift \
             Feather/Backend/CloudSource/CloudSourceStore.swift \
             Feather/Backend/CloudSource/CloudSourceCredentials.swift \
+            Feather/Backend/CloudSource/CloudSourceAuth.swift \
             Tests/CloudSourceSubscriptionRegression.swift -o "$BINARY"
+          "$BINARY"
+          rm "$BINARY"
+
+          BINARY="$RUNNER_TEMP/signos-cloud-auth"
+          xcrun swiftc -swift-version 6 -warnings-as-errors \
+            Feather/Backend/CloudSource/CloudSourceModels.swift \
+            Feather/Backend/CloudSource/CloudSourceCredentials.swift \
+            Feather/Backend/CloudSource/CloudSourceAuth.swift \
+            Tests/CloudSourceAuthRegression.swift -o "$BINARY"
           "$BINARY"
           rm "$BINARY"
 

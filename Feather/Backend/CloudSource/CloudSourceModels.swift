@@ -61,6 +61,13 @@ struct CloudSourcePresentation: Codable {
     let iconURL: String?
 }
 
+struct CloudSourcePrivateAsset: Codable, Equatable {
+    let repository: String
+    let id: Int64
+    let name: String
+    let size: Int64
+}
+
 struct CloudSourceVersion: Codable {
     let metadata: CloudSourceMetadata
     let downloadURL: String
@@ -68,6 +75,9 @@ struct CloudSourceVersion: Codable {
     let inspectedAt: String
     let inspection: CloudSourceInspection
     let iconURL: String?
+    let privateAsset: CloudSourcePrivateAsset?
+
+    var isPrivate: Bool { privateAsset != nil }
 }
 
 struct CloudSourceFailure: Codable {
@@ -103,6 +113,7 @@ struct CloudSourceEntry: Codable, Identifiable {
     }
 
     var title: String { current?.metadata.name ?? config.repository ?? config.url ?? "新订阅" }
+    var isPrivate: Bool { current?.isPrivate == true }
     var isWorking: Bool { ["queued", "parsing", "retrying"].contains(status) }
     var statusText: String {
         if config.paused { return "已暂停自动同步" }

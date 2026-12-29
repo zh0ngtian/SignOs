@@ -217,27 +217,26 @@ struct SourcesAddView: View {
 	) async -> [(url: URL, data: ASRepository)] {
 		var results: [(url: URL, data: ASRepository)] = []
 		
-		let dataService = _dataService
-		
-		await withTaskGroup(of: Void.self) { group in
+		await withTaskGroup(of: (URL, ASRepository)?.self) { group in
 			for url in urls {
 				group.addTask {
-					await withCheckedContinuation { continuation in
-						dataService.fetch<ASRepository>(from: url) { (result: RepositoryDataHandler) in
-							switch result {
-							case .success(let repo):
-								Task { @MainActor in
-									results.append((url: url, data: repo))
-								}
-							case .failure(let error):
-								Logger.misc.error("Failed to fetch \(url): \(error.localizedDescription)")
-							}
-							continuation.resume()
+					do {
+						let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+						let (data, response) = try await URLSession.shared.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
+						guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+							throw URLError(.badServerResponse)
 						}
+						let repo = try JSONDecoder().decode(ASRepository.self, from: data)
+						return (url, repo)
+					} catch {
+						Logger.misc.error("Failed to fetch \(url): \(error.localizedDescription)")
+						return nil
 					}
 				}
 			}
-			await group.waitForAll()
+			for await item in group {
+				if let item { results.append(item) }
+			}
 		}
 		
 		return results

@@ -248,7 +248,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 	private func _createPipeline() {
 		DataLoader.sharedUrlCache.diskCapacity = 0
 		
-		let pipeline = ImagePipeline {
+		let pipeline = ImagePipeline(delegate: CloudSourceImagePipelineDelegate()) {
 			let dataLoader: DataLoader = {
 				let config = URLSessionConfiguration.default
 				config.urlCache = nil
@@ -260,12 +260,19 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
 			imageCache.costLimit = 100 * 1024 * 1024
 			$0.dataCache = dataCache
 			$0.imageCache = imageCache
-			$0.dataLoader = dataLoader
+			$0.dataLoader = CloudSourceImageDataLoader(base: dataLoader)
 			$0.dataCachePolicy = .automatic
 			$0.isStoringPreviewsInMemoryCache = false
 		}
 		
 		ImagePipeline.shared = pipeline
+		CloudSourceAuth.registerIconCacheCleaner { _, urls in
+			for url in urls {
+				let request = ImageRequest(url: url)
+				ImagePipeline.shared.cache.removeCachedImage(for: request)
+				ImagePipeline.shared.cache.removeCachedData(for: request)
+			}
+		}
 	}
 	
 	private func _createDocumentsDirectories() {

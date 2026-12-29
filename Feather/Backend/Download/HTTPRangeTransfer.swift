@@ -34,8 +34,10 @@ final class HTTPRangeTransfer: NSObject, URLSessionDataDelegate {
         var cancelled = Set<UUID>()
     }
     private let state = OSAllocatedUnfairLock(initialState: State())
+    private let authorizationProvider: (@Sendable (URL) -> String?)?
 
-    override init() {
+    init(authorizationProvider: (@Sendable (URL) -> String?)? = nil) {
+        self.authorizationProvider = authorizationProvider
         super.init()
         let configuration = URLSessionConfiguration.default
         configuration.httpMaximumConnectionsPerHost = 4
@@ -57,6 +59,9 @@ final class HTTPRangeTransfer: NSObject, URLSessionDataDelegate {
             return try await withCheckedThrowingContinuation { continuation in
                 var request = URLRequest(url: input.url, cachePolicy: .reloadIgnoringLocalCacheData)
                 request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                if let authorization = self.authorizationProvider?(input.url), !authorization.isEmpty {
+                    request.setValue(authorization, forHTTPHeaderField: "Authorization")
+                }
                 if let range = input.range {
                     request.setValue("bytes=\(range.lower)-\(range.upper)", forHTTPHeaderField: "Range")
                     if let validator = input.representation?.validator {
@@ -89,6 +94,9 @@ final class HTTPRangeTransfer: NSObject, URLSessionDataDelegate {
     }
 
     private static func validate(_ response: HTTPURLResponse, for request: Request) throws -> Int64 {
+        if response.statusCode == 401 {
+            throw DownloadTransferFailure.interrupted("此私有应用需要软件源管理权限，请在软件源设置中重新连接管理 Token。")
+        }
         if let range = request.range {
             if response.statusCode == 200 {
                 throw DownloadTransferFailure.restart("服务器无法从已下载的位置继续。确认后将从头重新下载。", singleStream: true)
@@ -111,6 +119,29 @@ final class HTTPRangeTransfer: NSObject, URLSessionDataDelegate {
         }
         guard response.statusCode == 200 else { throw DownloadTransferFailure.interrupted("下载服务器返回错误（\(response.statusCode)），已保留进度。") }
         return response.expectedContentLength
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest
+    ) async -> URLRequest? {
+        guard task.originalRequest?.value(forHTTPHeaderField: "Authorization") != nil
+                || request.value(forHTTPHeaderField: "Authorization") != nil else {
+            return request
+        }
+        guard let originalURL = task.originalRequest?.url,
+              let targetURL = request.url,
+              originalURL.scheme?.lowercased() == "https",
+              targetURL.scheme?.lowercased() == "https",
+              originalURL.host?.lowercased() == targetURL.host?.lowercased(),
+              originalURL.port == targetURL.port else {
+            var sanitized = request
+            sanitized.setValue(nil, forHTTPHeaderField: "Authorization")
+            return sanitized
+        }
+        return request
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse) async -> URLSession.ResponseDisposition {

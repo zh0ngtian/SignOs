@@ -2,13 +2,14 @@
 import Foundation
 import CoreData
 import AltSourceKit
+import os
 
 // The isolated command-line app has no Keychain entitlement; never use real credentials.
-@MainActor enum CloudSourceCredentials {
-    private static var tokens: [URL: String] = [:]
-    static func read(for endpoint: URL) -> String? { tokens[endpoint] }
-    static func save(_ token: String, for endpoint: URL) throws { tokens[endpoint] = token }
-    static func remove(for endpoint: URL) { tokens[endpoint] = nil }
+enum CloudSourceCredentials {
+    private static let storage = OSAllocatedUnfairLock(initialState: [URL: String]())
+    static func read(for endpoint: URL) -> String? { storage.withLock { $0[endpoint] } }
+    static func save(_ token: String, for endpoint: URL) throws { storage.withLock { $0[endpoint] = token } }
+    static func remove(for endpoint: URL) { storage.withLock { $0[endpoint] = nil } }
 }
 
 @objc(AltSource)
@@ -71,9 +72,9 @@ final class SourceFixtureProtocol: URLProtocol {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() { Task { @MainActor in Fixture.respond(self) } }
     override func stopLoading() {}
-    func reply(_ object: [String: Any], status: Int = 200) {
+    func reply(_ object: [String: Any], status: Int = 200, headers: [String: String]? = nil) {
         let data = try! JSONSerialization.data(withJSONObject: object)
-        client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
         client!.urlProtocol(self, didLoad: data)
         client!.urlProtocolDidFinishLoading(self)
     }
@@ -86,10 +87,11 @@ final class SourceFixtureProtocol: URLProtocol {
     static var held: SourceFixtureProtocol?
     static var failSync = false
     static var failFeed = false
+    static var invalidAuthFeed = false
     static var feedName = "New catalog"
     static func reset() {
         events = []; entered = Gate(); holdCatalog = false; held = nil
-        failSync = false; failFeed = false
+        failSync = false; failFeed = false; invalidAuthFeed = false
     }
     static func respond(_ connection: SourceFixtureProtocol) {
         let request = connection.request, url = connection.request.url!
@@ -111,12 +113,19 @@ final class SourceFixtureProtocol: URLProtocol {
         } else if url.path.hasSuffix("/sync") {
             connection.reply([:], status: 202)
         } else {
-            precondition(request.value(forHTTPHeaderField: "Authorization") == nil)
+            let expectsAuth = ["managed.test", "disabled.test"].contains(url.host ?? "") && url.path == "/source.json"
+            if expectsAuth {
+                precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture", "Managed feeds must attach management Token")
+            } else {
+                precondition(request.value(forHTTPHeaderField: "Authorization") == nil, "Public or static feeds must never send management Token")
+            }
+            let headers = (invalidAuthFeed && url.host == "managed.test") ? ["X-SignOs-Auth": "invalid"] : nil
             connection.reply(["identifier": url.host!, "name": feedName,
                               "apps": [["name": "Fixture", "bundleIdentifier": "com.example.fixture", "version": "2.0",
                                         "iconURL": "https://example.com/icon.png",
                                         "downloadURL": "https://example.com/fixture.ipa"]]],
-                             status: failFeed && url.host == "managed.test" ? 503 : 200)
+                             status: failFeed && url.host == "managed.test" ? 503 : 200,
+                             headers: headers)
         }
     }
     static func release() { let connection = held!; held = nil; respond(connection) }
@@ -174,6 +183,13 @@ final class SourceFixtureProtocol: URLProtocol {
         precondition(model.sources[managed]?.name == "Retry catalog")
         precondition(model.sourceRefreshIssues.isEmpty && !model.isSynchronizingSources)
         precondition(Fixture.syncCount == 1, "Retry must create a new synchronization task")
-        print("SourceRefreshRegression passed: sync-before-feed, credentials/disabled/static policy, uncached HTTP, coalescing, cancelled waiter, visible failures, retained data, deletion and retry")
+
+        // Invalid management token header keeps public feed intact and records a clear warning.
+        Fixture.reset(); Fixture.invalidAuthFeed = true; Fixture.feedName = "Degraded catalog"
+        try await model.refreshSource(managed)
+        precondition(model.sources[managed]?.name == "Degraded catalog")
+        precondition(CloudSourceAuth.isAuthInvalid(for: managed.sourceURL))
+        precondition(model.sourceRefreshIssues.contains { $0.contains("管理 Token 已失效") })
+        print("SourceRefreshRegression passed: sync-before-feed, credentials/disabled/static policy, authorized feed, invalid-token degradation, uncached HTTP, coalescing, cancelled waiter, visible failures, retained data, deletion and retry")
     }
 }

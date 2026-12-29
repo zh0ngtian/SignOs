@@ -124,7 +124,7 @@ export async function downloadPrivateAsset(request, asset, env, transport = fetc
     await response.body?.cancel();
     throw new SourceError('DOWNLOAD_INACCESSIBLE', `私有附件无法访问（HTTP ${response.status}）`, 502, response.status === 429 || response.status >= 500);
   }
-  const headers = new Headers({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
+  const headers = new Headers({ 'Cache-Control': 'private, no-store', Vary: 'Authorization', 'X-Content-Type-Options': 'nosniff',
     'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(asset.name).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())}` });
   for (const key of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Last-Modified']) {
     if (response.headers.has(key)) headers.set(key, response.headers.get(key));

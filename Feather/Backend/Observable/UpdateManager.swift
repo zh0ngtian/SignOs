@@ -188,9 +188,8 @@ final class UpdateManager: ObservableObject {
 			}
 			
 			do {
-				var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
-				request.setValue("SignOs-App/1", forHTTPHeaderField: "User-Agent")
-				let (data, response) = try await session.data(for: request)
+				let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+				let (data, response) = try await session.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
 				guard let response = response as? HTTPURLResponse else {
 					throw URLError(.badServerResponse)
 				}
@@ -198,6 +197,12 @@ final class UpdateManager: ObservableObject {
 					issues.append("\(source.name ?? url.host ?? url.absoluteString): HTTP \(response.statusCode)")
 					failedSources.append(source)
 					continue
+				}
+				if CloudSourceAuth.isInvalidAuthResponse(response) {
+					CloudSourceAuth.markAuthInvalid(for: url)
+					issues.append(CloudSourceAuth.invalidAuthMessage(for: source.name ?? url.host))
+				} else {
+					CloudSourceAuth.clearAuthInvalid(for: url)
 				}
 				let repository = try JSONDecoder().decode(ASRepository.self, from: data)
 				repositories.append((source, repository))
