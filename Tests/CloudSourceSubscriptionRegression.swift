@@ -41,6 +41,14 @@ final class SubscriptionFixtureProtocol: URLProtocol {
         }
         let body = try! JSONSerialization.jsonObject(with: request.httpBody ?? request.httpBodyStream!.readData()) as! [String: Any]
         if request.url!.path == "/api/discover" {
+            let config = body["config"] as? [String: Any]
+            if (config?["repository"] as? String)?.contains("ipa-archive") == true {
+                respond(["candidates": [
+                    ["id": 11, "name": "Quantumult.X_1.9.0.ipa", "tag": "quantumult-x-v1.9.0-b973", "suggestedTagPrefix": "quantumult-x-", "size": 80664509, "url": "https://fixture.example/qx.ipa"],
+                    ["id": 12, "name": "Bilibili_3.20.1_82300200.ipa", "tag": "bilibili-inter-v3.20.1-b82300200", "suggestedTagPrefix": "bilibili-inter-", "size": 183082982, "url": "https://fixture.example/bili.ipa"]
+                ]])
+                return
+            }
             respond(["candidates": [
                 ["id": 1, "name": "App-v1.2.3-unsigned.ipa", "tag": "v1.2.3", "size": 123, "url": "https://fixture.example/unsigned.ipa"],
                 ["id": 2, "name": "App-v1.2.3-signed.ipa", "tag": "v1.2.3", "size": 124, "url": "https://fixture.example/signed.ipa"]
@@ -120,6 +128,26 @@ struct CloudSourceSubscriptionRegression {
         precondition(CloudSourceAssetRule.matches(pattern: "APP-?-unsigned.ipa", name: "app-x-unsigned.ipa"))
         precondition(CloudSourceAssetRule.matches(pattern: "App[SE]+(1).ipa", name: "App[SE]+(1).ipa"))
         precondition(!CloudSourceAssetRule.matches(pattern: "App[SE]+(1).ipa", name: "AppS1.ipa"))
+        precondition(CloudSourceAssetRule.suggestedPattern(for: "Bilibili_3.20.1_82300200.ipa", candidateNames: ["Bilibili_3.20.1_82300200.ipa"]) == "Bilibili_*.ipa")
+        precondition(CloudSourceAssetRule.suggestedPattern(for: "Quantumult.X_1.9.0.ipa", candidateNames: ["Quantumult.X_1.9.0.ipa"]) == "Quantumult.X_*.ipa")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "quantumult-x-v1.9.0-b973") == "quantumult-x-")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "bilibili-inter-v3.20.1-b82300200") == "bilibili-inter-")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "v2ray-v1.0.0") == "v2ray-")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "build-c39c67baf6f9") == "build-")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "v1.98.26") == "")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "8.42.3") == "")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "2026-12-24") == "")
+        precondition(CloudSourceAssetRule.suggestedTagPrefix(for: "latest") == "")
+        precondition(CloudSourceAssetRule.tagPrefixValidationMessage(rule: "quantumult-x-", selectedTag: "quantumult-x-v1.9.0-b973") == nil)
+        precondition(CloudSourceAssetRule.tagPrefixValidationMessage(rule: "bilibili-|quantumult-x-", selectedTag: "quantumult-x-v1.9.0-b973") == nil)
+        precondition(CloudSourceAssetRule.tagPrefixValidationMessage(rule: "wrong-", selectedTag: "quantumult-x-v1.9.0-b973") != nil)
+        precondition(CloudSourceAssetRule.tagPrefixValidationMessage(rule: "quantumult-x-|", selectedTag: "quantumult-x-v1.9.0-b973") != nil)
+        let sameNameApps = [("App.ipa", "app-a-v1.0"), ("App.ipa", "app-b-v1.0")]
+        let scopedA = CloudSourceAssetRule.scopedCandidateNames(tagPrefixRule: "app-a-", candidates: sameNameApps)
+        precondition(scopedA == ["App.ipa"])
+        precondition(CloudSourceAssetRule.validationMessage(pattern: "App.ipa", selectedName: "App.ipa", candidateNames: scopedA) == nil)
+        let unscoped = CloudSourceAssetRule.scopedCandidateNames(tagPrefixRule: "", candidates: sameNameApps)
+        precondition(CloudSourceAssetRule.validationMessage(pattern: "App.ipa", selectedName: "App.ipa", candidateNames: unscoped) != nil)
 
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SubscriptionFixtureProtocol.self]
@@ -198,6 +226,29 @@ struct CloudSourceSubscriptionRegression {
         SubscriptionFixtureProtocol.failRefresh = true
         let unknown = await store.save(configurations: [malformed])
         precondition(unknown == [nil] && store.errorMessage != nil, "A 2xx response must not cause duplicate creation")
-        print("CloudSourceSubscriptionRegression passed: ordered IDs, independent confirmation, sequential revisions, partial retry, lost response and refresh failure")
+        SubscriptionFixtureProtocol.malformedResponsePattern = nil
+        SubscriptionFixtureProtocol.failRefresh = false
+        await store.refresh()
+        var archive = CloudSourceConfiguration()
+        archive.repository = "https://github.com/zh0ngtian/ipa-archive"
+        let archiveCandidates = try await store.discover(config: archive)
+        precondition(archiveCandidates.map(\.suggestedTagPrefix) == ["quantumult-x-", "bilibili-inter-"])
+        let archiveConfigs = archiveCandidates.map { candidate -> CloudSourceConfiguration in
+            let prefix = CloudSourceAssetRule.resolvedTagPrefix(suggested: candidate.suggestedTagPrefix, fallbackFilter: archive.tagPrefix, tag: candidate.tag)
+            let scoped = CloudSourceAssetRule.scopedCandidateNames(tagPrefixRule: prefix, candidates: archiveCandidates.map { ($0.name, $0.tag) })
+            var item = archive
+            item.tagPrefix = prefix
+            item.assetPattern = CloudSourceAssetRule.suggestedPattern(for: candidate.name, candidateNames: scoped)
+            return item
+        }
+        precondition(archiveConfigs.map(\.tagPrefix) == ["quantumult-x-", "bilibili-inter-"])
+        precondition(archiveConfigs.map(\.assetPattern) == ["Quantumult.X_*.ipa", "Bilibili_*.ipa"])
+        let archiveIDs = await store.save(configurations: archiveConfigs)
+        precondition(archiveIDs.count == 2 && store.errorMessage == nil)
+        let savedArchive = archiveIDs.compactMap { id in store.snapshot?.entries.first { $0.id == id } }
+        precondition(savedArchive.map(\.config.tagPrefix) == ["quantumult-x-", "bilibili-inter-"])
+        precondition(savedArchive.map(\.config.assetPattern) == ["Quantumult.X_*.ipa", "Bilibili_*.ipa"])
+
+        print("CloudSourceSubscriptionRegression passed: ordered IDs, independent confirmation, sequential revisions, partial retry, lost response, multi-app tagPrefix inference and refresh failure")
     }
 }

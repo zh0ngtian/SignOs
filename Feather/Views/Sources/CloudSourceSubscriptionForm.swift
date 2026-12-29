@@ -8,11 +8,13 @@ struct CloudSourceSubscriptionForm: View {
     @State private var candidates: [CloudSourceCandidate] = []
     @State private var selectedCandidates: Set<Int64> = []
     @State private var assetPatterns: [Int64: String] = [:]
+    @State private var tagPrefixes: [Int64: String] = [:]
     @State private var addedCandidates: Set<Int64> = []
     @State private var results: [(name: String, entryID: String?)] = []
     @State private var showingResults = false
     @State private var isDiscovering = false
     @State private var discoveryError: String?
+    @State private var suppressTagPrefixClear = false
 
     var body: some View {
         Form {
@@ -52,7 +54,9 @@ struct CloudSourceSubscriptionForm: View {
         .task { if let entry { config = entry.config } }
         .onChange(of: config.kind) { clearCandidates() }
         .onChange(of: config.repository) { clearCandidates() }
-        .onChange(of: config.tagPrefix) { clearCandidates() }
+        .onChange(of: config.tagPrefix) {
+            if suppressTagPrefixClear { suppressTagPrefixClear = false } else { clearCandidates() }
+        }
         .onChange(of: config.includePrereleases) { clearCandidates() }
     }
 
@@ -66,7 +70,9 @@ struct CloudSourceSubscriptionForm: View {
                     TextField("https://github.com/owner/repo", text: binding(\.repository))
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("cloud-source-repository")
-                    TextField("tag 前缀（可选）", text: binding(\.tagPrefix)).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField(entry == nil ? "tag 前缀筛选（可选，留空读取全部）" : "tag 前缀（可选）", text: binding(\.tagPrefix))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("cloud-source-tag-prefix-filter")
                     Toggle("包含预发布版本", isOn: Binding(get: { config.includePrereleases ?? false }, set: { config.includePrereleases = $0 }))
                     Button("读取 Release 附件") { Task { await discover() } }.disabled(isDiscovering)
                 }
@@ -83,13 +89,34 @@ struct CloudSourceSubscriptionForm: View {
                 if entry != nil {
                     Section {
                         TextField("例如 CodexMobile-*.ipa", text: binding(\.assetPattern)).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    } header: { Text("后续版本匹配规则") } footer: { Text(ruleHelp) }
+                    } header: { Text("后续版本匹配规则") } footer: {
+                        if CloudSourceAssetRule.tagPrefixes(from: config.tagPrefix ?? "") == nil {
+                            Label("tag 前缀最多 100 字符，多个前缀用 | 分隔且不能为空。", systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                        } else {
+                            Text(ruleHelp)
+                        }
+                    }
                 } else {
                     ForEach(selectedAssets) { candidate in
                         Section {
-                            TextField("IPA 匹配规则", text: patternBinding(candidate), axis: .vertical)
-                                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                                .accessibilityIdentifier("cloud-source-pattern-\(candidate.id)")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("tag 前缀（可选，留空匹配所有 tag）")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("例如 quantumult-x-", text: tagPrefixBinding(candidate))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .accessibilityIdentifier("cloud-source-tag-prefix-\(candidate.id)")
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("IPA 匹配规则")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("例如 App-*.ipa", text: patternBinding(candidate), axis: .vertical)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .accessibilityIdentifier("cloud-source-pattern-\(candidate.id)")
+                            }
                         } header: { Text(candidate.name) } footer: {
                             if let error = validationMessage(for: candidate) {
                                 Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
@@ -110,13 +137,16 @@ struct CloudSourceSubscriptionForm: View {
         }
     }
 
-    private let ruleHelp = "* 可匹配版本号等变化的文字。每条规则应只匹配一个 IPA；后续出现多个匹配时会保留原版本并提示调整。"
+    private let ruleHelp = "* 可匹配版本号等变化的文字。多 App 仓库勾选后会自动填充各自的 tag 前缀（支持用 | 分隔多个前缀），也可手动调整。"
     private var selectedAssets: [CloudSourceCandidate] { candidates.filter { selectedCandidates.contains($0.id) } }
 
     private var canSave: Bool {
         if config.kind == "url" { return !(config.url ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         guard !(config.repository ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        if entry != nil { return !(config.assetPattern ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if entry != nil {
+            return !(config.assetPattern ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && CloudSourceAssetRule.tagPrefixes(from: config.tagPrefix ?? "") != nil
+        }
         return !selectedAssets.isEmpty && selectedAssets.allSatisfy { validationMessage(for: $0) == nil }
     }
 
@@ -139,16 +169,34 @@ struct CloudSourceSubscriptionForm: View {
     }
 
     private func select(_ candidate: CloudSourceCandidate) {
-        let pattern = CloudSourceAssetRule.suggestedPattern(for: candidate.name, candidateNames: candidates.map(\.name))
+        let inferredPrefix = CloudSourceAssetRule.resolvedTagPrefix(
+            suggested: candidate.suggestedTagPrefix,
+            fallbackFilter: config.tagPrefix,
+            tag: candidate.tag
+        )
+        let scopedNames = CloudSourceAssetRule.scopedCandidateNames(
+            tagPrefixRule: inferredPrefix,
+            candidates: candidates.map { ($0.name, $0.tag) }
+        )
+        let pattern = CloudSourceAssetRule.suggestedPattern(for: candidate.name, candidateNames: scopedNames)
         if entry != nil {
             selectedCandidates = [candidate.id]
             config.assetPattern = pattern
+            if (config.tagPrefix ?? "") != inferredPrefix {
+                suppressTagPrefixClear = true
+                config.tagPrefix = inferredPrefix
+            }
         } else if selectedCandidates.contains(candidate.id) {
             selectedCandidates.remove(candidate.id)
         } else {
             selectedCandidates.insert(candidate.id)
+            if tagPrefixes[candidate.id] == nil { tagPrefixes[candidate.id] = inferredPrefix }
             if assetPatterns[candidate.id] == nil { assetPatterns[candidate.id] = pattern }
         }
+    }
+
+    private func tagPrefixBinding(_ candidate: CloudSourceCandidate) -> Binding<String> {
+        Binding(get: { tagPrefixes[candidate.id] ?? "" }, set: { tagPrefixes[candidate.id] = $0 })
     }
 
     private func patternBinding(_ candidate: CloudSourceCandidate) -> Binding<String> {
@@ -156,13 +204,26 @@ struct CloudSourceSubscriptionForm: View {
     }
 
     private func validationMessage(for candidate: CloudSourceCandidate) -> String? {
-        CloudSourceAssetRule.validationMessage(pattern: assetPatterns[candidate.id] ?? "", selectedName: candidate.name, candidateNames: candidates.map(\.name))
+        let prefixRule = tagPrefixes[candidate.id] ?? ""
+        if let prefixError = CloudSourceAssetRule.tagPrefixValidationMessage(rule: prefixRule, selectedTag: candidate.tag) {
+            return prefixError
+        }
+        let scopedNames = CloudSourceAssetRule.scopedCandidateNames(
+            tagPrefixRule: prefixRule,
+            candidates: candidates.map { ($0.name, $0.tag) }
+        )
+        return CloudSourceAssetRule.validationMessage(
+            pattern: assetPatterns[candidate.id] ?? "",
+            selectedName: candidate.name,
+            candidateNames: scopedNames
+        )
     }
 
     private func clearCandidates() {
         candidates = []
         selectedCandidates = []
         assetPatterns = [:]
+        tagPrefixes = [:]
         addedCandidates = []
     }
 
@@ -175,6 +236,7 @@ struct CloudSourceSubscriptionForm: View {
         let assets = selectedAssets
         let configurations = assets.map { candidate in
             var subscription = config
+            subscription.tagPrefix = (tagPrefixes[candidate.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             subscription.assetPattern = (assetPatterns[candidate.id] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             return subscription
         }
@@ -246,6 +308,7 @@ struct CloudSourceEntryView: View {
                 CloudSourceParseResult(store: store, entry: entry)
                 Section("订阅规则") {
                     Text(entry.config.repository ?? entry.config.url ?? "").textSelection(.enabled)
+                    if let tagPrefix = entry.config.tagPrefix, !tagPrefix.isEmpty { LabeledContent("tag 前缀", value: tagPrefix) }
                     if let pattern = entry.config.assetPattern { LabeledContent("IPA 匹配", value: pattern) }
                     Button("修改订阅") { isEditing = true }
                 }

@@ -3,7 +3,7 @@ import { parseIPA } from './ipa.mjs';
 import { checkIPAExists } from './availability.mjs';
 import { SourceError, errorData, json } from './errors.mjs';
 import { subscription, publicURL } from './urls.mjs';
-import { releaseCandidates, chooseCandidate, sourceEntry } from './releases.mjs';
+import { releaseCandidates, discoverCandidates, chooseCandidate, sourceEntry } from './releases.mjs';
 import decoderModule from '../vendor/lzfse/decoder.wasm';
 import { lzfseDecoder } from './lzfse.mjs';
 import { privateAssetTransport, privateAssetForURL, privateDownloadPath, downloadPrivateAsset } from './github-assets.mjs';
@@ -219,7 +219,7 @@ export class Catalog extends DurableObject {
       if (path === '/api/discover' && method === 'POST') {
         const config = subscription(body.config);
         if (config.kind !== 'github') throw new SourceError('INVALID_KIND', '只有 GitHub 订阅需要选择附件');
-        const candidates = await releaseCandidates(config, this.env, this.ctx.storage);
+        const candidates = await discoverCandidates(config, this.env, this.ctx.storage);
         return json({ candidates });
       }
       if (path === '/api/entries' && method === 'POST') {

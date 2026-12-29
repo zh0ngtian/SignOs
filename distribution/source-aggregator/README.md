@@ -38,6 +38,8 @@ python3 scripts/cloud_source.py status
 
 GitHub 订阅按 Release 发布时间从新到旧查找，在 tag 前缀、预发布及 IPA 文件名匹配规则内选择最新含匹配 IPA 的 Release。`tagPrefix` 沿用字符串格式，支持用 `|` 分隔多个字面前缀，例如 `build-|v` 接受这两种标签；留空接受所有标签，非空规则不允许出现空分段。正式版和预发布版在允许范围内统一按发布时间排序，不按版本号或标签类型优先。只有 APK、没有附件或 IPA 文件名不匹配的版本会跳过；选定版本包含多个匹配 IPA 时仍要求选择或收紧规则，不会退到更旧版本。扫描最多 10 页、每页 100 条；超出扫描或响应限额仍明确报错。
 
+`/api/discover` 在未指定 `assetPattern` 时会按 Release Tag 的应用前缀分族，返回每个 tag 族最新一条含 IPA 的 Release 附件，并在候选条目上附带推导出的 `suggestedTagPrefix`（如 `quantumult-x-v1.9.0-b973` → `quantumult-x-`，纯版本号 tag 如 `v1.98.26` 返回空字符串）；客户端多选勾选后自动为每条独立订阅填充各自的 `tagPrefix` 与 `assetPattern`（并可手动调整）。同步任务仍使用单订阅精确匹配逻辑，互不影响。
+
 GitHub 订阅的公开清单、兼容清单和管理接口优先使用各版本自己的 Release Tag。例如 iCTRL 的 `v1.98.26` 显示为 `1.98.26`，即使 IPA 内部版本一直为 `1.0.0`。支持带 `v` 或 `V` 的版本、点分数字版本、常见项目或平台前缀（如 `u4-v2.6.2.7`），保留预发布和构建后缀。缺少可解析版本的标签（如 `latest`、`build-<提交散列>`、纯构建序号）沿用 IPA 的 `CFBundleShortVersionString`。直接 IPA 地址订阅始终使用包内版本，构建号始终取自 IPA。
 
 服务在生成响应时计算版本，已有订阅无需重新添加。当前版本和历史版本分别解析，已校验的 GitHub 历史导入记录缺少 Tag 时从附件地址读取。原始 IPA 版本保留在 `inspection.metadata.version` 和导出备份中。此规则不修改安装包、历史记录或本机已保存的来源版本。若仓库 Tag 版本低于旧的本地来源版本，客户端仍按版本大小判断更新。

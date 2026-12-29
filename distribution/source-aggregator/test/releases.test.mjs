@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { releaseCandidates, chooseCandidate, sourceEntry, versionFromTag } from '../src/releases.mjs';
+import { releaseCandidates, discoverCandidates, chooseCandidate, sourceEntry, versionFromTag, inferTagPrefix } from '../src/releases.mjs';
 import { subscription } from '../src/urls.mjs';
 
 test('parses complete version tags without treating build IDs or malformed tags as versions', () => {
@@ -145,4 +145,83 @@ test('selects either tag family by publication time across pages and cached list
     const stableOnly = await releaseCandidates({ ...config, includePrereleases: false }, {}, source.cache, source.transport);
     assert.equal(chooseCandidate(stableOnly).tag, 'v1.1.4', 'the prerelease setting remains effective');
   }
+});
+
+test('infers app tag prefixes while leaving plain version and date tags empty', () => {
+  for (const [tag, expected] of [
+    ['quantumult-x-v1.9.0-b973', 'quantumult-x-'],
+    ['bilibili-inter-v3.20.1-b82300200', 'bilibili-inter-'],
+    ['v2ray-v1.0.0', 'v2ray-'],
+    ['u4-v2.6.2.7', 'u4-'],
+    ['upstream-8.42.0', 'upstream-'],
+    ['ios-v1.17-beta-build30', 'ios-'],
+    ['release/v2.0-rc.1+build.7', 'release/'],
+    ['app-2-v1.0.0', 'app-2-'],
+    ['build-c39c67baf6f9', 'build-'],
+    ['build-123', 'build-'],
+    ['build-next', 'build-'],
+    ['quantumult-x-latest', 'quantumult-x-'],
+    ['v1.98.26', ''],
+    ['V2', ''],
+    ['8.42.3', ''],
+    ['v1.0.0-beta.1', ''],
+    ['latest', ''],
+    ['2026-12-24', ''],
+    ['v1.2/file.ipa', ''],
+  ]) {
+    assert.equal(inferTagPrefix(tag), expected, tag);
+  }
+  assert.equal(versionFromTag('v2ray-v1.0.0'), '1.0.0');
+  assert.equal(versionFromTag('quantumult-x-v1.9.0-b973'), '1.9.0-b973');
+  assert.equal(versionFromTag('bilibili-inter-v3.20.1-b82300200'), '3.20.1-b82300200');
+});
+
+test('discovers latest IPA per tag family across releases and infers tagPrefix for multi-app repos', async () => {
+  const source = listing([[
+    release(15, 'quantumult-x-v1.9.0-b973', ['Quantumult.X_1.9.0.ipa']),
+    release(14, 'bilibili-android-v3.20.4-renamed', ['Bilibili_3.20.4_renamed.apks']),
+    release(13, 'bilibili-inter-v3.20.1-b82300200', ['Bilibili_3.20.1_82300200.ipa']),
+    release(12, 'quantumult-x-v1.8.0-b900', ['Quantumult.X_1.8.0.ipa']),
+    release(11, 'bilibili-inter-v3.20.0-b82300100', ['Bilibili_3.20.0_82300100.ipa']),
+  ]]);
+  const discovered = await discoverCandidates({ repository: 'zh0ngtian/ipa-archive' }, {}, source.cache, source.transport);
+  assert.deepEqual(
+    discovered.map(x => [x.tag, x.name, x.suggestedTagPrefix]),
+    [
+      ['quantumult-x-v1.9.0-b973', 'Quantumult.X_1.9.0.ipa', 'quantumult-x-'],
+      ['bilibili-inter-v3.20.1-b82300200', 'Bilibili_3.20.1_82300200.ipa', 'bilibili-inter-'],
+    ],
+  );
+  // Each inferred subscription continues to track its own app independently during alternating updates.
+  const qx = chooseCandidate(await releaseCandidates({
+    repository: 'zh0ngtian/ipa-archive', tagPrefix: 'quantumult-x-', assetPattern: 'Quantumult.X_*.ipa',
+  }, {}, source.cache, source.transport));
+  const bili = chooseCandidate(await releaseCandidates({
+    repository: 'zh0ngtian/ipa-archive', tagPrefix: 'bilibili-inter-', assetPattern: 'Bilibili_*.ipa',
+  }, {}, source.cache, source.transport));
+  assert.equal(qx.name, 'Quantumult.X_1.9.0.ipa');
+  assert.equal(bili.name, 'Bilibili_3.20.1_82300200.ipa');
+});
+
+test('keeps single-app repos deduplicated and respects user tagPrefix filters during discovery', async () => {
+  const singleApp = listing([[
+    release(12, 'v1.0.12', ['SignOs.ipa']),
+    release(11, 'v1.0.11', ['SignOs.ipa']),
+    release(10, 'v1.0.10', ['SignOs.ipa']),
+  ]]);
+  const single = await discoverCandidates({ repository: 'zh0ngtian/SignOs' }, {}, singleApp.cache, singleApp.transport);
+  assert.deepEqual(single.map(x => [x.tag, x.name, x.suggestedTagPrefix]), [['v1.0.12', 'SignOs.ipa', '']]);
+
+  const multiSubfamily = listing([[
+    release(14, 'bilibili-inter-v3.20.1', ['Bilibili_3.20.1.ipa']),
+    release(13, 'bilibili-hd-v1.2.0', ['BilibiliHD_1.2.0.ipa']),
+    release(12, 'quantumult-x-v1.9.0', ['Quantumult.X_1.9.0.ipa']),
+  ]]);
+  const filteredMulti = await discoverCandidates({ repository: 'owner/archive', tagPrefix: 'bilibili-' }, {}, multiSubfamily.cache, multiSubfamily.transport);
+  assert.deepEqual(
+    filteredMulti.map(x => [x.tag, x.suggestedTagPrefix]),
+    [['bilibili-inter-v3.20.1', 'bilibili-inter-'], ['bilibili-hd-v1.2.0', 'bilibili-hd-']],
+  );
+  const filteredSingle = await discoverCandidates({ repository: 'owner/archive', tagPrefix: 'quantumult-' }, {}, multiSubfamily.cache, multiSubfamily.transport);
+  assert.deepEqual(filteredSingle.map(x => [x.tag, x.suggestedTagPrefix]), [['quantumult-x-v1.9.0', 'quantumult-']]);
 });

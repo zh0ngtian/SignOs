@@ -148,6 +148,7 @@ struct CloudSourceCandidate: Codable, Identifiable {
     let size: Int64
     let url: String
     let tag: String
+    let suggestedTagPrefix: String?
 
     var caption: String {
         let sizeText = ByteCountFormatter.string(fromByteCount: size, countStyle: .file)

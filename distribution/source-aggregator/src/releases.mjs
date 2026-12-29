@@ -2,14 +2,41 @@ import { SourceError } from './errors.mjs';
 import { glob, publicURL, tagPrefixes } from './urls.mjs';
 import { githubHeaders, privateRepository } from './github-assets.mjs';
 
+function plainVersion(candidate) {
+  if (typeof candidate !== 'string') return null;
+  if (!/^v?\d+\./i.test(candidate) && !/^v\d/i.test(candidate)) return null;
+  const version = candidate.replace(/^v/i, '');
+  return /^\d+(?:\.\d+)*(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i.test(version) ? version : null;
+}
+
+// Extract an app/track prefix from a Release tag such as "quantumult-x-v1.9.0-b973"
+// -> "quantumult-x-". Plain version tags like "v1.98.26" or "8.42.3" return "".
+export function inferTagPrefix(tag) {
+  if (typeof tag !== 'string' || !tag) return '';
+  if (plainVersion(tag)) return '';
+  const prefixPattern = /^[a-z][a-z0-9.]*(?:[-_/][a-z0-9.]+)*[-_/]$/i;
+  for (let index = 0; index < tag.length; index++) {
+    const ch = tag[index];
+    if (ch !== '-' && ch !== '_' && ch !== '/') continue;
+    const prefix = tag.slice(0, index + 1);
+    if (!prefixPattern.test(prefix)) continue;
+    if (plainVersion(tag.slice(index + 1))) return prefix;
+  }
+  const build = /^([a-z][a-z0-9.]*(?:[-_/][a-z0-9.]+)*[-_/])(?:[a-f0-9]{6,}|\d{2,}|b\d+|latest|nightly|next)$/i.exec(tag);
+  return build ? build[1] : '';
+}
+
 // Match the whole tag, including optional project/platform prefixes. Require
 // a v or a dotted core so an isolated build number is not a release version.
 export function versionFromTag(tag) {
   if (typeof tag !== 'string') return null;
+  const inferred = inferTagPrefix(tag);
+  if (inferred) {
+    const version = plainVersion(tag.slice(inferred.length));
+    if (version) return version;
+  }
   const candidate = tag.replace(/^(?:[a-z][a-z0-9]*[-_/])*?(?=v?\d)/i, '');
-  if (!/^v?\d+\./i.test(candidate) && !/^v\d/i.test(candidate)) return null;
-  const version = candidate.replace(/^v/i, '');
-  return /^\d+(?:\.\d+)*(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?(?:\+[a-z0-9-]+(?:\.[a-z0-9-]+)*)?$/i.test(version) ? version : null;
+  return plainVersion(candidate);
 }
 
 // Older history imports have a GitHub-verified asset URL and digest but no tag.
@@ -33,7 +60,7 @@ export function sourceEntry(entry) {
   return { ...entry, current: resolve(entry.current), history: entry.history.map(resolve) };
 }
 
-export async function releaseCandidates(config, env, cache, transport = fetch) {
+async function eligibleReleases(config, env, cache, transport = fetch) {
   const prefixes = tagPrefixes(config.tagPrefix);
   // Cache a bounded complete release listing, shared by subscriptions to this repo.
   const cacheKey = `github:${config.repository.toLowerCase()}`;
@@ -87,14 +114,57 @@ export async function releaseCandidates(config, env, cache, transport = fetch) {
   const eligible = releases.filter(x => (config.includePrereleases || !x.prerelease) && (!prefixes.length || prefixes.some(prefix => x.tag.startsWith(prefix))));
   eligible.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.id - a.id);
   if (!eligible.length) throw new SourceError('RELEASE_NOT_FOUND', '没有找到符合 tag 和预发布规则的 Release');
+  return { eligible, prefixes, requiresAuthentication };
+}
+
+function mapReleaseAssets(release, config, requiresAuthentication, extra = {}) {
+  return release.assets.filter(a => !config.assetPattern || glob(config.assetPattern, a.name)).map(a => ({
+    ...a, url: publicURL(a.url), releaseId: release.id, tag: release.tag, publishedAt: release.publishedAt, notes: release.notes,
+    ...extra,
+    ...(requiresAuthentication ? { privateAsset: { repository: config.repository, id: a.id, name: a.name, size: a.size } } : {}),
+  }));
+}
+
+export async function releaseCandidates(config, env, cache, transport = fetch) {
+  const { eligible, requiresAuthentication } = await eligibleReleases(config, env, cache, transport);
   // Android-only releases and unrelated IPA variants must not hide an older matching IPA.
   const release = eligible.find(x => x.assets.some(a => !config.assetPattern || glob(config.assetPattern, a.name)));
   if (!release) throw new SourceError('ASSET_NOT_FOUND', '符合 tag 和预发布规则的 Release 中没有符合匹配规则的 IPA 附件');
-  const candidates = release.assets.filter(a => !config.assetPattern || glob(config.assetPattern, a.name)).map(a => ({
-    ...a, url: publicURL(a.url), releaseId: release.id, tag: release.tag, publishedAt: release.publishedAt, notes: release.notes,
-    ...(requiresAuthentication ? { privateAsset: { repository: config.repository, id: a.id, name: a.name, size: a.size } } : {}),
-  }));
-  return candidates;
+  return mapReleaseAssets(release, config, requiresAuthentication);
+}
+
+// Discovery returns the latest release per distinct tag prefix family so multi-app
+// archive repositories surface every app for selection with an inferred tagPrefix.
+export async function discoverCandidates(config, env, cache, transport = fetch) {
+  const { eligible, prefixes, requiresAuthentication } = await eligibleReleases(config, env, cache, transport);
+  const withAssets = eligible.filter(x => x.assets.some(a => !config.assetPattern || glob(config.assetPattern, a.name)));
+  if (!withAssets.length) throw new SourceError('ASSET_NOT_FOUND', '符合 tag 和预发布规则的 Release 中没有符合匹配规则的 IPA 附件');
+  const resolvedPrefix = (inferred, multipleFamilies) => {
+    const safeInferred = inferred.length <= 100 ? inferred : '';
+    if (!prefixes.length) return safeInferred;
+    if (multipleFamilies && safeInferred && prefixes.some(prefix => safeInferred.startsWith(prefix))) return safeInferred;
+    return config.tagPrefix ?? '';
+  };
+  if (config.assetPattern) {
+    const release = withAssets[0];
+    const suggestedTagPrefix = resolvedPrefix(inferTagPrefix(release.tag), false);
+    return mapReleaseAssets(release, config, requiresAuthentication, { suggestedTagPrefix });
+  }
+  const selected = [];
+  const seenFamilies = new Set();
+  for (const release of withAssets) {
+    const inferred = inferTagPrefix(release.tag);
+    const family = inferred.toLowerCase();
+    if (seenFamilies.has(family)) continue;
+    seenFamilies.add(family);
+    selected.push({ release, inferred });
+    if (selected.length >= 50) break;
+  }
+  const multipleFamilies = selected.length > 1;
+  return selected.flatMap(({ release, inferred }) =>
+    mapReleaseAssets(release, config, requiresAuthentication, {
+      suggestedTagPrefix: resolvedPrefix(inferred, multipleFamilies),
+    }));
 }
 
 export function chooseCandidate(candidates) {
