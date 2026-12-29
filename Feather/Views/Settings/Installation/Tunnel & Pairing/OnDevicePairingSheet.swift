@@ -18,14 +18,12 @@ struct OnDevicePairingSheet: View {
 
 	private var currentStep: Int {
 		switch host.phase {
-		case .idle, .starting:
+		case .idle, .starting, .listening:
 			return 1
-		case .listening:
-			return remote.network == .wifi ? 2 : 1
 		case .handshaking, .pinReady:
-			return 3
+			return 2
 		case .succeeded:
-			return 4
+			return 3
 		case .failed:
 			return 0
 		}
@@ -43,15 +41,6 @@ struct OnDevicePairingSheet: View {
 							tint: .orange,
 							title: "请重新选择「SignOs」",
 							message: retryHint
-						)
-					}
-
-					if host.isActive && remote.network != .wifi {
-						calloutCard(
-							icon: "wifi.exclamationmark",
-							tint: .orange,
-							title: "当前网络为「\(remote.network.rawValue)」，请连接 Wi-Fi",
-							message: "iOS 限制首次本机配对不能通过纯蜂窝网络完成。请先连接 Wi-Fi 完成这一次配对；配对成功后，后续纯蜂窝下可通过「一键重连」正常使用。"
 						)
 					}
 
@@ -144,7 +133,7 @@ struct OnDevicePairingSheet: View {
 					.symbolEffect(.variableColor.iterative, isActive: advertising)
 					.padding(.top, 4)
 
-				Text(advertising ? "等待系统发起配对" : "正在开启局域网广播…")
+				Text(advertising ? "等待系统发起配对" : "正在开启本地配对广播…")
 					.font(.headline)
 
 				Text(
@@ -264,18 +253,12 @@ struct OnDevicePairingSheet: View {
 
 			stepRow(
 				number: 1,
-				title: "确认 Wi-Fi 与开发者模式已开启",
-				detail: "保持 Wi-Fi 开启，并确保已在「设置 → 隐私与安全」中开启开发者模式。"
+				title: "在「开发者模式」中选择「Pair with SignOs」",
+				detail: "点击下方「打开『开发者模式』」（或前往「设置 → 隐私与安全 → 开发者模式」），确保已开启开发者模式，在「其他设备」中轻点「Pair with SignOs」并点「配对」。"
 			)
 			Divider()
 			stepRow(
 				number: 2,
-				title: "在系统「设置」中选择「Pair with SignOs」",
-				detail: "切到系统「设置 → 隐私与安全 → 开发者模式」，在「其他设备」中轻点「Pair with SignOs」并点「配对」。"
-			)
-			Divider()
-			stepRow(
-				number: 3,
 				title: "先输锁屏密码，再输 6 位配对码",
 				detail: "系统会先验证你的 iPhone 锁屏密码；通过后顶部会弹出 SignOs 的 6 位配对码通知，再输入这 6 位数字即可自动保存。"
 			)

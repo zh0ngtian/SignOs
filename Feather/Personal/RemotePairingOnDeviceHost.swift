@@ -327,7 +327,7 @@ extension RemotePairingOnDeviceHost: NetServiceDelegate {
         Task { @MainActor [weak self] in
             guard let self, self.netService === sender else { return }
             await self.stopRuntime(resetPhase: false)
-            self.phase = .failed("无法在本地网络广播「\(self.currentHostName)」。请确认已开启 Wi-Fi，并在系统设置中允许 SignOs 访问「本地网络」。")
+            self.phase = .failed("无法在本地网络广播「\(self.currentHostName)」。请在系统设置中允许 SignOs 访问「本地网络」后重试。")
         }
     }
 }
