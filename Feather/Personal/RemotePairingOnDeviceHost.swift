@@ -229,17 +229,24 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
 
         case "succeeded":
             guard let pairData = reply.pair, !pairData.isEmpty else {
-                await stopRuntime(resetPhase: false)
+                await stopRuntime(resetPhase: false, cancelPollTask: false)
                 phase = .failed("本机配对已完成但未收到有效的配对数据，请重试。")
                 return
             }
-            await stopRuntime(resetPhase: false)
+            // Do NOT cancel `pollTask` here because `pollOnce` is executing inside `pollTask`;
+            // cancelling the current task would make `saveOnDevicePairing` fail with CancellationError.
+            currentSessionID = nil
+            stopBonjour()
+            clearPinNotification()
+            RemotePairingInstallation.shared.isPairingOnDevice = false
+            _ = try? await PersonalBridge.request("rpPairHostStop", [:])
             do {
                 try await RemotePairingInstallation.shared.saveOnDevicePairing(
                     pairData,
                     deviceName: reply.peerName
                 )
-                clearPinNotification()
+                endKeepAlive()
+                pollTask = nil
                 phase = .succeeded(deviceName: reply.peerName, model: reply.peerModel)
                 if UIApplication.shared.applicationState == .active {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -251,12 +258,14 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
                     )
                 }
             } catch {
+                endKeepAlive()
+                pollTask = nil
                 phase = .failed("配对文件保存失败：\(error.localizedDescription)")
             }
 
         case "timeout", "failed":
             let message = reply.lastError ?? "本机配对未完成，请重试。"
-            await stopRuntime(resetPhase: false)
+            await stopRuntime(resetPhase: false, cancelPollTask: false)
             phase = .failed(message)
 
         default:
@@ -264,8 +273,10 @@ final class RemotePairingOnDeviceHost: NSObject, ObservableObject {
         }
     }
 
-    private func stopRuntime(resetPhase: Bool) async {
-        pollTask?.cancel()
+    private func stopRuntime(resetPhase: Bool, cancelPollTask: Bool = true) async {
+        if cancelPollTask {
+            pollTask?.cancel()
+        }
         pollTask = nil
         currentSessionID = nil
         stopBonjour()

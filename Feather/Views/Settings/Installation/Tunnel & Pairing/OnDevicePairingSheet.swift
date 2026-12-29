@@ -264,19 +264,19 @@ struct OnDevicePairingSheet: View {
 			stepRow(
 				number: 1,
 				title: "确认 Wi-Fi 与开发者模式已开启",
-				detail: "保持 Wi-Fi 开启，并确保已在「设置 → 隐私与安全性」中开启开发者模式。"
+				detail: "保持 Wi-Fi 开启，并确保已在「设置 → 隐私与安全」中开启开发者模式。"
 			)
 			Divider()
 			stepRow(
 				number: 2,
-				title: "在系统「设置」中选择「SignOs」",
-				detail: "切到系统「设置 → 隐私与安全性 → 开发者模式」，在配对列表中轻点「SignOs」。"
+				title: "在系统「设置」中选择「Pair with SignOs」",
+				detail: "切到系统「设置 → 隐私与安全 → 开发者模式」，在「其他设备」中轻点「Pair with SignOs」并点「配对」。"
 			)
 			Divider()
 			stepRow(
 				number: 3,
-				title: "输入 6 位配对码并等待自动保存",
-				detail: "输入通知横幅（或本页）显示的 6 位数字。验证通过后会自动保存配对文件并提醒返回。"
+				title: "先输锁屏密码，再输 6 位配对码",
+				detail: "系统会先验证你的 iPhone 锁屏密码；通过后顶部会弹出 SignOs 的 6 位配对码通知，再输入这 6 位数字即可自动保存。"
 			)
 		}
 		.frame(maxWidth: .infinity, alignment: .leading)
@@ -358,7 +358,7 @@ struct OnDevicePairingSheet: View {
 				}
 				.buttonStyle(.borderedProminent)
 
-				Text("进入「设置 → 隐私与安全性 → 开发者模式」选择「SignOs」")
+				Text("进入「设置 → 隐私与安全 → 开发者模式」选择「Pair with SignOs」")
 					.font(.caption)
 					.foregroundStyle(.secondary)
 					.multilineTextAlignment(.center)

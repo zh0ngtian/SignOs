@@ -272,7 +272,7 @@ private struct RemotePairingGuide: View {
 			if supportsOnDevicePairing {
 				step(
 					"方式一：本机免电脑配对（推荐，iOS 27+）",
-					"直接点击上方「本机免电脑配对」，SignOs 会在本地网络广播为「SignOs」。切到系统「设置 → 隐私与安全性 → 开发者模式」选择「SignOs」，输入通知推送的 6 位配对码即可自动保存，无需电脑或数据线。"
+					"直接点击上方「本机免电脑配对」，SignOs 会在本地网络广播为「SignOs」。切到系统「设置 → 隐私与安全 → 开发者模式」，轻点「Pair with SignOs」并先输入 iPhone 锁屏密码，随后输入顶部通知推送的 6 位配对码即可自动保存，无需电脑或数据线。"
 				)
 			}
 			step(
