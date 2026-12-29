@@ -37,6 +37,9 @@ final class DirectInstallation: ObservableObject {
         else {
             throw PersonalFailure("请解锁并在前台操作连接助手")
         }
+        guard UIApplication.shared.canOpenURL(HotspotLink.appSchemeURL) else {
+            throw PersonalFailure("未检测到“快捷指令”App，请先从 App Store 安装“快捷指令”后再重试。")
+        }
         waiting = token
         defer {
             waiting = nil

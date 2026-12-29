@@ -108,16 +108,27 @@ enum HotspotLink {
         let reply: Reply
         let errorMessage: String?
 
+        var isMissingShortcut: Bool {
+            guard reply == .error, let raw = errorMessage?.lowercased() else { return false }
+            return ["找不到", "未找到", "不存在", "could not be found", "not found", "doesn't exist", "doesn’t exist"]
+                .contains { raw.contains($0) }
+        }
+
         func checkSuccess() throws {
             switch reply {
             case .success: return
             case .cancel: throw PersonalFailure("已取消连接助手操作")
             case .error:
+                if isMissingShortcut {
+                    throw PersonalFailure("未找到快捷指令“\(HotspotLink.name)”。请先点击「获取 \(HotspotLink.name)」添加到“快捷指令”并保留原名，再重试。")
+                }
                 if let errorMessage { throw PersonalFailure("快捷指令运行失败。\(errorMessage)") }
                 throw PersonalFailure("快捷指令返回运行错误。请打开“快捷指令”，查看“\(HotspotLink.name)”的运行结果。")
             }
         }
     }
+
+    static let appSchemeURL = URL(string: "shortcuts://")!
 
     static func shareableShortcutURL() throws -> URL {
         guard let resource = Bundle.main.url(forResource: "SignOsConnector", withExtension: "shortcut") else {

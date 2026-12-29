@@ -23,11 +23,14 @@ final class RemotePairingInstallation: ObservableObject {
     @Published private(set) var detail = "开启 Quantumult X 或 LocalDevVPN 等回环 VPN 后，点击下方按钮连接。"
     @Published private(set) var serviceCount: Int?
     @Published private(set) var events: [String] = []
+    @Published var missingShortcutPrompt = false
     var locked = false
 
     private var callback: HotspotLink.Callback?
     private let monitor = NWPathMonitor()
     private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var silentConnecting = false
+    private var lastSilentAttempt: Date?
     private var scheme: String {
         Bundle.main.bundleIdentifier?.hasPrefix("com.signos.personal.") == true ? "signospersonal" : "signos"
     }
@@ -51,6 +54,12 @@ final class RemotePairingInstallation: ObservableObject {
         guard kind != network else { return }
         network = kind
         if busy { record(kind.rawValue) }
+        if kind == .wifi {
+            lastSilentAttempt = nil
+            if UIApplication.shared.applicationState == .active, !connected, hasImportedPair, !busy, !installing, !locked {
+                Task { await self.connectSilentlyOnWiFiIfNeeded() }
+            }
+        }
     }
 
     private func record(_ message: String) {
@@ -88,10 +97,14 @@ final class RemotePairingInstallation: ObservableObject {
         _ = try await PersonalBridge.request("validateRemotePair", ["pair": bytes.base64EncodedString()])
         try PersonalKeychain.write(bytes, "remote_pairing")
         hasImportedPair = true
+        lastSilentAttempt = nil
         connected = false
         serviceCount = nil
         status = "已导入配对文件"
         detail = "请确认已开启回环 VPN 后点击一键重连。"
+        if network == .wifi {
+            Task { await self.connectSilentlyOnWiFiIfNeeded() }
+        }
     }
 
     func removePair() async throws {
@@ -129,8 +142,49 @@ final class RemotePairingInstallation: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func connectSilentlyOnWiFiIfNeeded() async -> Bool {
+        guard hasImportedPair, network == .wifi, !busy, !installing, !locked, !silentConnecting else {
+            return connected
+        }
+        if connected {
+            if await probe() { return true }
+        }
+        if let lastSilentAttempt, Date().timeIntervalSince(lastSilentAttempt) < 15 {
+            return false
+        }
+        guard let pairBase64 = try? Self.pair().base64EncodedString() else { return false }
+        silentConnecting = true
+        lastSilentAttempt = Date()
+        defer { silentConnecting = false }
+        do {
+            let reply = try await PersonalBridge.request("rpConnect", ["pair": pairBase64])
+            guard reply.connected == true else { return false }
+            connected = true
+            serviceCount = reply.services
+            status = "已连接"
+            if let count = reply.services {
+                detail = "RSD · \(count) 项服务（Wi-Fi 自动连接）"
+                record("Wi-Fi 自动连接成功，RSD · \(count) 项服务")
+            } else {
+                detail = "Wi-Fi 自动连接成功"
+                record("Wi-Fi 自动连接成功")
+            }
+            return true
+        } catch {
+            connected = false
+            serviceCount = nil
+            status = "未连接"
+            return false
+        }
+    }
+
     func queryInstalledApplications(for identifiers: Set<String>) async -> [String: DeviceInstalledApplication]? {
-        guard connected, !busy, !installing else { return nil }
+        guard !busy, !installing else { return nil }
+        if !connected {
+            guard await connectSilentlyOnWiFiIfNeeded() else { return nil }
+        }
+        guard connected else { return nil }
         guard !identifiers.isEmpty else { return [:] }
         do {
             let reply = try await PersonalBridge.request(
@@ -179,11 +233,16 @@ final class RemotePairingInstallation: ObservableObject {
             throw PersonalFailure("当前为蜂窝网络且配对隧道未连接，请打开 SignOs 并在前台点击一键重连。")
         }
 
+        guard UIApplication.shared.canOpenURL(HotspotLink.appSchemeURL) else {
+            throw PersonalFailure("未检测到“快捷指令”App，请先从 App Store 安装“快捷指令”后再重试。")
+        }
+
         let token = UUID()
         guard let link = HotspotLink.url(.reconnect, token: token, scheme: scheme) else {
             throw PersonalFailure("无法构造快捷指令链接")
         }
 
+        missingShortcutPrompt = false
         status = "正在调用连接助手"
         detail = "等待飞行模式开启以建立配对隧道…"
         record("调用 \(HotspotLink.name)（飞行模式重连）")
@@ -205,6 +264,7 @@ final class RemotePairingInstallation: ObservableObject {
             try await Task.sleep(for: .milliseconds(150))
         }
         if let callback {
+            if callback.isMissingShortcut { missingShortcutPrompt = true }
             try callback.checkSuccess()
             if network != .offline {
                 throw PersonalFailure("快捷指令已返回但未检测到离线窗口，请确认“\(HotspotLink.name)”已包含飞行模式动作。")
@@ -231,6 +291,7 @@ final class RemotePairingInstallation: ObservableObject {
         guard let callback else {
             throw PersonalFailure("未收到连接助手返回结果，请确认飞行模式已关闭后重试。")
         }
+        if callback.isMissingShortcut { missingShortcutPrompt = true }
         try callback.checkSuccess()
         record("连接助手已返回")
 

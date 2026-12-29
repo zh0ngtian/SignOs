@@ -60,7 +60,10 @@ struct FeatherApp: App {
 
 				autoUpdateManager.requestNotificationAuthorization()
 				autoUpdateManager.start()
-                if !_biometricLock { Task { await personal.checkAutomatically() } }
+                if !_biometricLock {
+                    Task { await personal.checkAutomatically() }
+                    Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                }
 
 				if _biometricLock {
 					_isLocked = true
@@ -82,6 +85,9 @@ struct FeatherApp: App {
             .onChange(of: _isLocked) { _, value in
                 direct.locked = value
                 RemotePairingInstallation.shared.locked = value
+                if !value {
+                    Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                }
             }
             .onChange(of: scenePhase) { _, phase in
 				switch phase {
@@ -89,6 +95,9 @@ struct FeatherApp: App {
 					if DirectInstallation.shared.waiting == nil && RemotePairingInstallation.shared.waiting == nil {
                         autoUpdateManager.tick()
                         Task { await PersonalSigning.shared.checkAutomatically() }
+                        if !_isLocked {
+                            Task { await RemotePairingInstallation.shared.connectSilentlyOnWiFiIfNeeded() }
+                        }
                     }
 				case .background:
 					#if !targetEnvironment(macCatalyst)

@@ -69,6 +69,7 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>localdevvpn</string>
+		<string>shortcuts</string>
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
     <string>使用配对文件连接这台设备，以安装应用和更新个人签名。</string>

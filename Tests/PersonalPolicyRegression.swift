@@ -117,6 +117,17 @@ import Foundation
                 }
             }
         }
+        let missingZh = HotspotLink.Callback(reply: .error, errorMessage: "找不到“SignOs 连接助手”")
+        precondition(missingZh.isMissingShortcut)
+        do {
+            try missingZh.checkSuccess()
+            preconditionFailure("Missing shortcut must fail")
+        } catch let failure as PersonalFailure {
+            precondition(failure.localizedDescription.contains("未找到快捷指令") && failure.localizedDescription.contains(HotspotLink.name))
+        }
+        let missingEn = HotspotLink.Callback(reply: .error, errorMessage: "Could not run SignOs 连接助手 because the shortcut could not be found.")
+        precondition(missingEn.isMissingShortcut)
+        precondition(!HotspotLink.Callback(reply: .error, errorMessage: "蜂窝网络不可用").isMissingShortcut)
         print("PersonalPolicyRegression passed: pairing copies, device, team, expiry, certificate, permissions, shortcut routing")
     }
 }

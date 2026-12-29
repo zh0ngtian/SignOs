@@ -109,12 +109,15 @@ struct TunnelView: View {
 
 			Section {
 				Button("获取 \(HotspotLink.name)", systemImage: "square.and.arrow.up") {
-					do {
-						let url = try HotspotLink.shareableShortcutURL()
-						UIActivityViewController.show(activityItems: [url])
-					} catch {
-						info = error.localizedDescription
+					shareConnectorShortcut()
+				}
+				.alert("尚未安装「\(HotspotLink.name)」", isPresented: $remote.missingShortcutPrompt) {
+					Button("获取 \(HotspotLink.name)") {
+						shareConnectorShortcut()
 					}
+					Button("取消", role: .cancel) {}
+				} message: {
+					Text("未在“快捷指令”中找到「\(HotspotLink.name)」。请先获取并添加到“快捷指令”且保留原名，再重试一键重连。")
 				}
 				if isLocalDevVpnAvailable {
 					Button(.localized("Connect to LocalDevVPN"), systemImage: "link") {
@@ -147,6 +150,15 @@ struct TunnelView: View {
 			} else {
 				isLocalDevVpnAvailable = false
 			}
+		}
+	}
+
+	private func shareConnectorShortcut() {
+		do {
+			let url = try HotspotLink.shareableShortcutURL()
+			UIActivityViewController.show(activityItems: [url])
+		} catch {
+			info = error.localizedDescription
 		}
 	}
 
