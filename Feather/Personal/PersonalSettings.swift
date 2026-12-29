@@ -35,7 +35,7 @@ struct PersonalSettings: View {
                 } header: {
                     Text("签名身份")
                 } footer: {
-                    Text("个人签名会复用当前设备连接通道（设备配对安装或免 VPN 直连）。首次签名会向 Apple 注册设备、申请开发证书和 App ID。免费账号每台设备可安装 3 个应用，描述文件有效期 7 天。")
+                    Text("个人签名会复用当前设备连接通道（本地回环或免 VPN 直连）。首次签名会向 Apple 注册设备、申请开发证书和 App ID。免费账号每台设备可安装 3 个应用，描述文件有效期 7 天。")
                 }
                 .disabled(model.busy)
             }
@@ -45,8 +45,8 @@ struct PersonalSettings: View {
                     NavigationLink {
                         InstallationView()
                     } label: {
-                        LabeledContent("设备配对安装（Remote Pairing）") {
-                            Text(remote.connected ? "已连接" : remote.hasImportedPair ? "已导入配对文件" : "未导入配对文件")
+                        LabeledContent("本地回环（Remote Pairing）") {
+                            Text(remote.connected ? "已连接" : remote.hasImportedPair ? "已配对" : "未配对")
                                 .font(.caption)
                                 .foregroundStyle((remote.connected || remote.hasImportedPair) ? Color.green : Color.secondary)
                         }
@@ -68,7 +68,7 @@ struct PersonalSettings: View {
                 if model.preferredTransport(for: installationMethod) == .remotePairing {
                     Text("个人签名与 7 天续签将复用「设置 → 安装与设备连接」中的 Remote Pairing 持久隧道，无需单独导入 Lockdown 配对文件。")
                 } else {
-                    Text("个人签名依赖设备连接配对文件；此配置与「设置 → 安装与设备连接」共用。切换为「设备配对安装」后会自动复用 Remote Pairing 隧道。")
+                    Text("个人签名依赖设备连接配对文件；此配置与「设置 → 安装与设备连接」共用。切换为「本地回环」后会自动复用 Remote Pairing 隧道。")
                 }
             }
 
@@ -344,7 +344,7 @@ struct DirectSettings: View {
         } header: {
             Text("个人热点与连接助手")
         } footer: {
-            Text("「\(HotspotLink.name)」同时支持个人热点控制与设备配对安装的飞行模式重连。将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
+            Text("「\(HotspotLink.name)」同时支持个人热点控制与本地回环的飞行模式重连。将助手存储到“文件”并打开添加，保留原名。套餐需支持个人热点，Wi-Fi 开关需保持开启。仅在前台主动操作时调用，不会自动关闭现有热点。")
         }
         .disabled(running)
         .confirmationDialog("重启将中断其他设备的热点连接", isPresented: $restart, titleVisibility: .visible) {

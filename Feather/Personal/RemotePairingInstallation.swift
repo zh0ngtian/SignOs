@@ -142,7 +142,7 @@ final class RemotePairingInstallation: ObservableObject {
 
     static func pair() throws -> Data {
         guard let data = try PersonalKeychain.read("remote_pairing"), !data.isEmpty else {
-            throw PersonalFailure("请先在「设置 → 安装与设备连接 → 设备配对安装」中导入 Remote Pairing 配对文件")
+            throw PersonalFailure("请先在「设置 → 安装与设备连接 → 本地回环」中完成本机配对或导入 Remote Pairing 配对文件")
         }
         return data
     }
