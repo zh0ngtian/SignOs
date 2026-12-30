@@ -18,6 +18,7 @@ use std::{
 use x509_cert::der::Encode;
 mod certificate;
 mod device;
+mod pair_host;
 mod remote_pairing;
 
 #[derive(Debug)]

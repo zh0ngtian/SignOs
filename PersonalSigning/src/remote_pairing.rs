@@ -1,15 +1,18 @@
 //! Remote Pairing over a local loopback VPN (10.7.0.1:49152).
 //! Keeps a verified TLS-PSK software tunnel alive across calls so cellular
 //! networks can keep using the tunnel after a brief airplane-mode reconnect.
-use super::*;
+use super::{
+    pair_host::{UniquePairHost, UniquePairHostInfo},
+    *,
+};
 use idevice::{
     RsdService,
     afc::{AfcClient, opcode::AfcFopenMode},
     installation_proxy::InstallationProxyClient,
     lockdown::LockdownClient,
     remote_pairing::{
-        PairableHost, PairableHostInfo, RemotePairingClient, RpPairingFile, RpPairingSocket,
-        connect_tls_psk_tunnel_native,
+        RemotePairingClient, RpPairingFile, RpPairingSocket, connect_tls_psk_tunnel_native,
+        errors::RemotePairingError,
     },
     rsd::RsdHandshake,
     tcp::{adapter::Adapter, handle::AdapterHandle},
@@ -224,7 +227,7 @@ fn spawn_pair_host_attempt(
     attempt_id: u64,
     stream: TcpStream,
     mut attempt_pairing: RpPairingFile,
-    host_info: PairableHostInfo,
+    host_identity: UniquePairHostInfo,
     task_snapshot: Arc<StdMutex<PairHostSnapshot>>,
 ) -> AbortOnDrop {
     {
@@ -236,7 +239,7 @@ fn spawn_pair_host_attempt(
     }
 
     AbortOnDrop(tokio::spawn(async move {
-        let mut host = PairableHost::new(RpPairingSocket::new_device(stream), host_info);
+        let mut host = UniquePairHost::new(RpPairingSocket::new_device(stream), host_identity);
         let pin_snapshot = Arc::clone(&task_snapshot);
         let outcome = timeout(
             PAIR_HOST_ATTEMPT_TIMEOUT,
@@ -317,11 +320,13 @@ async fn pair_host_start(q: &Value) -> Result<Value, Report> {
         .context(Message("无法读取本机配对端口"))?
         .port();
 
-    let host_info = PairableHostInfo::generate(host_name, PAIR_HOST_MODEL);
-    let seed = format!("SignOs-{}", hex::encode(host_info.alt_irk));
+    let mut seed_entropy = [0u8; 16];
+    rand::Rng::fill_bytes(&mut rand::rng(), &mut seed_entropy);
+    let seed = format!("SignOs-{}", hex::encode(seed_entropy));
     let base_pairing = RpPairingFile::generate(&seed);
     let service_identifier = base_pairing.identifier().to_owned();
-    let txt_records: HashMap<String, String> = host_info
+    let host_identity = UniquePairHostInfo::generate(host_name, PAIR_HOST_MODEL, &service_identifier);
+    let txt_records: HashMap<String, String> = host_identity
         .mdns_txt_records(&service_identifier)
         .into_iter()
         .collect();
@@ -373,7 +378,7 @@ async fn pair_host_start(q: &Value) -> Result<Value, Report> {
                                         this_id,
                                         stream,
                                         base_pairing.clone(),
-                                        host_info.clone(),
+                                        host_identity.clone(),
                                         Arc::clone(&task_snapshot),
                                     ),
                                 ));
@@ -420,7 +425,7 @@ async fn pair_host_start(q: &Value) -> Result<Value, Report> {
                                 this_id,
                                 stream,
                                 base_pairing.clone(),
-                                host_info.clone(),
+                                host_identity.clone(),
                                 Arc::clone(&task_snapshot),
                             ),
                         ));
@@ -582,6 +587,17 @@ fn parse_local_endpoint(q: &Value) -> Result<SocketAddr, Report> {
     Ok(SocketAddr::new(ip, port))
 }
 
+fn map_pair_verify_error(err: &idevice::IdeviceError) -> &'static str {
+    match err {
+        idevice::IdeviceError::RemotePairing(RemotePairingError::PairVerifyFailed) => {
+            "Remote Pairing 配对验证失败，本机配对记录可能已失效或被覆盖，请重新配对或导入有效配对文件。"
+        }
+        _ => {
+            "Remote Pairing 配对连接中断，请确认已开启回环 VPN；纯蜂窝网络下需通过短暂关闭蜂窝数据重连。"
+        }
+    }
+}
+
 async fn connect(q: &Value) -> Result<Value, Report> {
     let mut pairing = parse_remote_pair(field(q, "pair")?, "rpConnect")?;
     let address = parse_local_endpoint(q)?;
@@ -601,16 +617,17 @@ async fn connect(q: &Value) -> Result<Value, Report> {
         ))?;
 
     let mut rpc = RemotePairingClient::new(RpPairingSocket::new(stream), "SignOs");
-    timeout(Duration::from_secs(8), async {
+    let verify_result = timeout(Duration::from_secs(8), async {
         rpc.attempt_pair_verify().await?;
         rpc.validate_pairing(&mut pairing).await?;
         Ok::<(), idevice::IdeviceError>(())
     })
     .await
-    .map_err(|_| report!(Message("Remote Pairing 配对验证超时，请检查 VPN 与配对文件")))?
-    .context(Message(
-        "Remote Pairing 配对验证失败。请确认配对文件有效；纯蜂窝网络下需通过短暂关闭蜂窝数据重连。",
-    ))?;
+    .map_err(|_| report!(Message("Remote Pairing 配对验证超时，请检查 VPN 与配对文件")))?;
+    if let Err(err) = verify_result {
+        let message = map_pair_verify_error(&err);
+        return Err(report!(err).context(Message(message)).into());
+    }
     drop(pairing);
 
     let tunnel_port = timeout(Duration::from_secs(5), rpc.create_tcp_listener())
@@ -910,6 +927,13 @@ pub async fn perform(q: &Value) -> Result<Value, Report> {
 mod tests {
     use super::*;
 
+    fn pair_host_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<StdMutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| StdMutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn validate_remote_pair_accepts_generated_rp_file_and_rejects_lockdown_plist() {
         let valid = RpPairingFile::generate("SignOs-Test").to_bytes();
@@ -982,6 +1006,7 @@ mod tests {
     #[test]
     fn pair_host_start_publishes_valid_txt_records_accepts_handshake_and_stops_cleanly() {
         use idevice::remote_pairing::RpPairingSocketProvider;
+        let _guard = pair_host_test_guard();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1217,5 +1242,417 @@ mod tests {
             assert_eq!(idle["active"], json!(false));
             assert_eq!(idle["phase"], json!("idle"));
         });
+    }
+
+    #[test]
+    fn pair_host_completes_full_m1_to_m6_setup_with_distinct_identities_across_sessions() {
+        use super::pair_host::{
+            TEST_TLV_ENCRYPTED_DATA, TEST_TLV_IDENTIFIER, TEST_TLV_INFO, TEST_TLV_PROOF,
+            TEST_TLV_PUBLIC_KEY, TEST_TLV_SALT, TEST_TLV_SIGNATURE, TEST_TLV_STATE, TlvEntry,
+            chunk_tlv, collect_tlv, deserialize_tlv8, opack_to_plist, plist_to_opack,
+            serialize_tlv8,
+        };
+        use chacha20poly1305::{
+            ChaCha20Poly1305, Key, KeyInit, Nonce,
+            aead::{Aead, Payload},
+        };
+        use ed25519_dalek::{Signature, Signer as _, SigningKey, VerifyingKey};
+        use hkdf::Hkdf;
+        use idevice::remote_pairing::RpPairingSocketProvider;
+        use idevice_srp::{client::SrpClient, groups::G_3072};
+        use rand::Rng as _;
+        use sha2_10::Sha512;
+
+        let _guard = pair_host_test_guard();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut identifiers = Vec::new();
+            let mut udids = Vec::new();
+            let mut serials = Vec::new();
+            let mut macs = Vec::new();
+            let mut bt_addrs = Vec::new();
+            let mut alt_irks = Vec::new();
+
+            for host_name in ["SignOs", "SignOs Export"] {
+                let started = pair_host_start(&json!({"name": host_name})).await.unwrap();
+                let port = started["port"].as_u64().unwrap() as u16;
+                let service_id = started["serviceIdentifier"].as_str().unwrap().to_owned();
+                identifiers.push(service_id.clone());
+
+                let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                    .await
+                    .unwrap();
+                let mut sock = RpPairingSocket::new(stream);
+                sock.send_plain(
+                    plist::to_value(&json!({
+                        "request": {
+                            "_0": {
+                                "handshake": {
+                                    "_0": {
+                                        "hostOptions": { "attemptPairVerify": false },
+                                        "wireProtocolVersion": 26
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    0,
+                )
+                .await
+                .unwrap();
+                let handshake_resp = sock.recv_plain().await.unwrap();
+                let peer_info = handshake_resp
+                    .as_dictionary()
+                    .and_then(|d| d.get("response"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_1"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("handshake"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("peerDeviceInfo"))
+                    .and_then(plist::Value::as_dictionary)
+                    .unwrap();
+                assert_eq!(
+                    peer_info.get("name").and_then(plist::Value::as_string),
+                    Some(host_name)
+                );
+                assert_eq!(
+                    peer_info.get("identifier").and_then(plist::Value::as_string),
+                    Some(service_id.as_str())
+                );
+                let host_udid = peer_info
+                    .get("udid")
+                    .and_then(plist::Value::as_string)
+                    .unwrap()
+                    .to_owned();
+                assert_eq!(host_udid.len(), 36);
+                udids.push(host_udid.clone());
+
+                // M1: device initiates setupManualPairing.
+                let m1_b64 = BASE64_STANDARD.encode([0x00u8, 0x01, 0x00, 0x06, 0x01, 0x01]);
+                sock.send_plain(
+                    plist::to_value(&json!({
+                        "event": {
+                            "_0": {
+                                "pairingData": {
+                                    "_0": {
+                                        "data": m1_b64,
+                                        "kind": "setupManualPairing",
+                                        "startNewSession": true
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    1,
+                )
+                .await
+                .unwrap();
+
+                // M2: receive salt + server public key, read PIN from rpPairHostStatus.
+                let m2_msg = sock.recv_plain().await.unwrap();
+                let m2_b64 = m2_msg
+                    .as_dictionary()
+                    .and_then(|d| d.get("event"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("pairingData"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("data"))
+                    .and_then(plist::Value::as_string)
+                    .unwrap();
+                let m2 = deserialize_tlv8(&BASE64_STANDARD.decode(m2_b64).unwrap()).unwrap();
+                let salt = collect_tlv(&m2, TEST_TLV_SALT);
+                let b_pub = collect_tlv(&m2, TEST_TLV_PUBLIC_KEY);
+
+                let mut pin = None;
+                for _ in 0..50 {
+                    let st = pair_host_status().await.unwrap();
+                    if st["phase"] == json!("pin_ready") {
+                        pin = st["pin"].as_str().map(str::to_owned);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let pin = pin.expect("host did not expose PIN");
+
+                // M3: SRP client proof.
+                let srp_client = SrpClient::<Sha512>::new(&G_3072);
+                let mut a_priv = [0u8; 32];
+                rand::rng().fill_bytes(&mut a_priv);
+                let a_pub = srp_client.compute_public_ephemeral(&a_priv);
+                let verifier = srp_client
+                    .process_reply(&a_priv, b"Pair-Setup", pin.as_bytes(), &salt, &b_pub, false)
+                    .unwrap();
+                let mut m3 = vec![TlvEntry {
+                    tag: TEST_TLV_STATE,
+                    data: vec![0x03],
+                }];
+                m3.extend(chunk_tlv(TEST_TLV_PUBLIC_KEY, &a_pub));
+                m3.push(TlvEntry {
+                    tag: TEST_TLV_PROOF,
+                    data: verifier.proof().to_vec(),
+                });
+                sock.send_plain(
+                    plist::to_value(&json!({
+                        "event": {
+                            "_0": {
+                                "pairingData": {
+                                    "_0": {
+                                        "data": BASE64_STANDARD.encode(serialize_tlv8(&m3)),
+                                        "kind": "setupManualPairing",
+                                        "startNewSession": false
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    2,
+                )
+                .await
+                .unwrap();
+
+                // M4: verify host SRP proof.
+                let m4_msg = sock.recv_plain().await.unwrap();
+                let m4_b64 = m4_msg
+                    .as_dictionary()
+                    .and_then(|d| d.get("event"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("pairingData"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("data"))
+                    .and_then(plist::Value::as_string)
+                    .unwrap();
+                let m4 = deserialize_tlv8(&BASE64_STANDARD.decode(m4_b64).unwrap()).unwrap();
+                let server_proof = collect_tlv(&m4, TEST_TLV_PROOF);
+                verifier.verify_server(&server_proof).unwrap();
+                let session_key = verifier.key().to_vec();
+
+                let setup_cipher = {
+                    let hk = Hkdf::<Sha512>::new(Some(b"Pair-Setup-Encrypt-Salt"), &session_key);
+                    let mut key = [0u8; 32];
+                    hk.expand(b"Pair-Setup-Encrypt-Info", &mut key).unwrap();
+                    ChaCha20Poly1305::new(Key::from_slice(&key))
+                };
+
+                // M5: simulated iOS 27 device identity payload (including remotepairing_udid).
+                let dev_key = SigningKey::generate(&mut rand::rng());
+                let dev_pub = VerifyingKey::from(&dev_key);
+                let dev_id = "TEST-DEVICE-ACCOUNT";
+                let dev_alt_irk = vec![0x5Au8; 16];
+                let mut dev_info_dict = plist::Dictionary::new();
+                dev_info_dict.insert("accountID".into(), plist::Value::String(dev_id.into()));
+                dev_info_dict.insert("altIRK".into(), plist::Value::Data(dev_alt_irk.clone()));
+                dev_info_dict.insert("model".into(), plist::Value::String("iPhone18,1".into()));
+                dev_info_dict.insert("name".into(), plist::Value::String("Test iPhone".into()));
+                dev_info_dict.insert(
+                    "remotepairing_udid".into(),
+                    plist::Value::String("00008150-000E4010362B401C".into()),
+                );
+                let mut sign_key = [0u8; 32];
+                Hkdf::<Sha512>::new(Some(b"Pair-Setup-Controller-Sign-Salt"), &session_key)
+                    .expand(b"Pair-Setup-Controller-Sign-Info", &mut sign_key)
+                    .unwrap();
+                let mut sign_buf = Vec::new();
+                sign_buf.extend_from_slice(&sign_key);
+                sign_buf.extend_from_slice(dev_id.as_bytes());
+                sign_buf.extend_from_slice(dev_pub.as_bytes());
+                let dev_sig = dev_key.sign(&sign_buf);
+
+                let m5_plain = serialize_tlv8(&[
+                    TlvEntry {
+                        tag: TEST_TLV_IDENTIFIER,
+                        data: dev_id.as_bytes().to_vec(),
+                    },
+                    TlvEntry {
+                        tag: TEST_TLV_PUBLIC_KEY,
+                        data: dev_pub.to_bytes().to_vec(),
+                    },
+                    TlvEntry {
+                        tag: TEST_TLV_SIGNATURE,
+                        data: dev_sig.to_bytes().to_vec(),
+                    },
+                    TlvEntry {
+                        tag: TEST_TLV_INFO,
+                        data: plist_to_opack(&plist::Value::Dictionary(dev_info_dict)),
+                    },
+                ]);
+                let m5_cipher = setup_cipher
+                    .encrypt(
+                        Nonce::from_slice(b"\x00\x00\x00\x00PS-Msg05"),
+                        Payload {
+                            msg: &m5_plain,
+                            aad: b"",
+                        },
+                    )
+                    .unwrap();
+                let mut m5 = chunk_tlv(TEST_TLV_ENCRYPTED_DATA, &m5_cipher);
+                m5.push(TlvEntry {
+                    tag: TEST_TLV_STATE,
+                    data: vec![0x05],
+                });
+                sock.send_plain(
+                    plist::to_value(&json!({
+                        "event": {
+                            "_0": {
+                                "pairingData": {
+                                    "_0": {
+                                        "data": BASE64_STANDARD.encode(serialize_tlv8(&m5)),
+                                        "kind": "setupManualPairing",
+                                        "startNewSession": false
+                                    }
+                                }
+                            }
+                        }
+                    }))
+                    .unwrap(),
+                    3,
+                )
+                .await
+                .unwrap();
+
+                // M6: decrypt host identity TLV, verify Ed25519 signature, and inspect OPACK fields.
+                let m6_msg = sock.recv_plain().await.unwrap();
+                let m6_b64 = m6_msg
+                    .as_dictionary()
+                    .and_then(|d| d.get("event"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("pairingData"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("_0"))
+                    .and_then(plist::Value::as_dictionary)
+                    .and_then(|d| d.get("data"))
+                    .and_then(plist::Value::as_string)
+                    .unwrap();
+                let m6 = deserialize_tlv8(&BASE64_STANDARD.decode(m6_b64).unwrap()).unwrap();
+                let m6_cipher = collect_tlv(&m6, TEST_TLV_ENCRYPTED_DATA);
+                let m6_plain = setup_cipher
+                    .decrypt(
+                        Nonce::from_slice(b"\x00\x00\x00\x00PS-Msg06"),
+                        Payload {
+                            msg: &m6_cipher,
+                            aad: b"",
+                        },
+                    )
+                    .unwrap();
+                let host_tlv = deserialize_tlv8(&m6_plain).unwrap();
+                let host_id_bytes = collect_tlv(&host_tlv, TEST_TLV_IDENTIFIER);
+                assert_eq!(host_id_bytes, service_id.as_bytes());
+                let host_ltpk_bytes: [u8; 32] =
+                    collect_tlv(&host_tlv, TEST_TLV_PUBLIC_KEY).try_into().unwrap();
+                let host_sig_bytes: [u8; 64] =
+                    collect_tlv(&host_tlv, TEST_TLV_SIGNATURE).try_into().unwrap();
+                let mut accessory_x = [0u8; 32];
+                Hkdf::<Sha512>::new(Some(b"Pair-Setup-Accessory-Sign-Salt"), &session_key)
+                    .expand(b"Pair-Setup-Accessory-Sign-Info", &mut accessory_x)
+                    .unwrap();
+                let mut expected_signbuf = Vec::new();
+                expected_signbuf.extend_from_slice(&accessory_x);
+                expected_signbuf.extend_from_slice(&host_id_bytes);
+                expected_signbuf.extend_from_slice(&host_ltpk_bytes);
+                VerifyingKey::from_bytes(&host_ltpk_bytes)
+                    .unwrap()
+                    .verify_strict(&expected_signbuf, &Signature::from_bytes(&host_sig_bytes))
+                    .unwrap();
+
+                let host_info_plist =
+                    opack_to_plist(&collect_tlv(&host_tlv, TEST_TLV_INFO)).unwrap();
+                let host_info = host_info_plist.as_dictionary().unwrap();
+                let serial = host_info
+                    .get("remotepairing_serial_number")
+                    .and_then(plist::Value::as_string)
+                    .unwrap()
+                    .to_owned();
+                let bt_addr = host_info
+                    .get("btAddr")
+                    .and_then(plist::Value::as_string)
+                    .unwrap()
+                    .to_owned();
+                let mac = host_info
+                    .get("mac")
+                    .and_then(plist::Value::as_data)
+                    .unwrap()
+                    .to_vec();
+                let alt_irk = host_info
+                    .get("altIRK")
+                    .and_then(plist::Value::as_data)
+                    .unwrap()
+                    .to_vec();
+                assert_ne!(serial, "AAAAAAAAAAAA");
+                assert_ne!(bt_addr, "11:22:33:44:55:66");
+                assert_ne!(mac, vec![0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+                assert_eq!(
+                    host_info.get("remotepairing_udid").and_then(plist::Value::as_string),
+                    Some(host_udid.as_str())
+                );
+                assert_eq!(
+                    host_info.get("name").and_then(plist::Value::as_string),
+                    Some(host_name)
+                );
+                serials.push(serial);
+                macs.push(mac);
+                bt_addrs.push(bt_addr);
+                alt_irks.push(alt_irk);
+
+                let mut saved_pair = None;
+                for _ in 0..50 {
+                    let st = pair_host_status().await.unwrap();
+                    if st["phase"] == json!("succeeded") {
+                        assert_eq!(st["active"], json!(false));
+                        assert_eq!(st["peerName"], json!("Test iPhone"));
+                        assert_eq!(st["peerModel"], json!("iPhone18,1"));
+                        assert_eq!(st["peerUdid"], json!("00008150-000E4010362B401C"));
+                        saved_pair = st["pair"].as_str().map(str::to_owned);
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                let encoded_pair = saved_pair.expect("host did not reach succeeded phase");
+                let parsed = parse_remote_pair(&encoded_pair, "validateRemotePair").unwrap();
+                assert_eq!(parsed.identifier(), service_id);
+                assert_eq!(parsed.alt_irk(), Some(dev_alt_irk.as_slice()));
+                let _ = pair_host_stop().await.unwrap();
+            }
+
+            assert_ne!(identifiers[0], identifiers[1]);
+            assert_ne!(udids[0], udids[1]);
+            assert_ne!(serials[0], serials[1]);
+            assert_ne!(macs[0], macs[1]);
+            assert_ne!(bt_addrs[0], bt_addrs[1]);
+            assert_ne!(alt_irks[0], alt_irks[1]);
+        });
+    }
+
+    #[test]
+    fn pair_verify_error_mapping_distinguishes_invalidated_pairing_from_transient_disconnect() {
+        let rejected = map_pair_verify_error(&idevice::IdeviceError::RemotePairing(
+            RemotePairingError::PairVerifyFailed,
+        ));
+        assert!(rejected.contains("配对验证失败"));
+        assert!(rejected.contains("失效或被覆盖"));
+
+        let transient = map_pair_verify_error(&idevice::IdeviceError::UnexpectedResponse(
+            "eof".into(),
+        ));
+        assert!(!transient.contains("配对验证失败"));
+        assert!(transient.contains("配对连接中断"));
     }
 }
