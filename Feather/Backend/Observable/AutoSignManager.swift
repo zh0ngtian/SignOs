@@ -41,9 +41,18 @@ final class AutoSignManager: ObservableObject {
         var signingChoice: SourceSigningChoice? = nil
 	}
 
+	struct PendingSigningChoice: Identifiable, Equatable {
+		var id: String { appUUID }
+		let appUUID: String
+		let appName: String
+		let appIdentifier: String?
+		let choices: [SourceSigningChoice]
+	}
+
 	@Published private(set) var queue: [Job] = []
 	@Published private(set) var currentJob: Job?
 	@Published private(set) var currentPhase = ""
+	@Published private(set) var pendingSigningChoices: [PendingSigningChoice] = []
 	private var suppressedJobs = Set<String>()
 	@Published private(set) var completedCount = 0
 	@Published private(set) var lastErrorMessage: String?
@@ -120,7 +129,8 @@ final class AutoSignManager: ObservableObject {
 		certificate: CertificatePair? = nil,
 		options: Options? = nil,
 		force: Bool = false,
-        personal: Bool = false
+        personal: Bool = false,
+        interactive: Bool? = nil
 	) {
 		guard force || isAutoSignEnabled else { return }
 		guard let uuid = app.uuid, AppOperations.isAllowed(app) else { return }
@@ -132,7 +142,7 @@ final class AutoSignManager: ObservableObject {
 			appIdentifier: options.appIdentifier ?? app.identifier,
 			appName: options.appName ?? app.name,
 			certificate: certificate,
-			options: options, personal: personal, interactive: force
+			options: options, personal: personal, interactive: interactive ?? force
 		)
 		enqueue(job: job)
 	}
@@ -155,7 +165,8 @@ final class AutoSignManager: ObservableObject {
 	/// Resolves an imported app by uuid and queues it. Safe to call for
 	/// every import: duplicates and already signed apps are filtered.
 	func enqueueImported(uuid: String, targetAppUUID: String? = nil, force: Bool = false,
-	                     signingChoice: SourceSigningChoice? = nil) {
+	                     signingChoice: SourceSigningChoice? = nil,
+	                     allowSigningChoicePrompt: Bool = false) {
 		guard signingChoice != .downloadOnly, force || isAutoSignEnabled else { return }
 
 		let request: NSFetchRequest<Imported> = Imported.fetchRequest()
@@ -163,6 +174,7 @@ final class AutoSignManager: ObservableObject {
 		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return }
 
         let baseline = targetAppUUID.flatMap { _resolveApp(uuid: $0) }
+            ?? (allowSigningChoicePrompt ? AppOperations.directImportBaseline(for: app) : nil)
         var options = AppOperations.signingOptions(for: app, updating: baseline)
         if let signingChoice {
             guard AppOperations.isAllowed(app) else { return }
@@ -171,9 +183,57 @@ final class AutoSignManager: ObservableObject {
                              appName: options.appName ?? app.name, options: options, interactive: true, signingChoice: signingChoice))
             return
         }
+        if allowSigningChoicePrompt, baseline == nil,
+           let choices = AppOperations.directImportSigningChoices(for: app) {
+            if choices.count > 1 {
+                guard AppOperations.isAllowed(app) else { return }
+                let pending = PendingSigningChoice(
+                    appUUID: uuid,
+                    appName: options.appName ?? app.name ?? options.appIdentifier ?? app.identifier ?? "应用",
+                    appIdentifier: options.appIdentifier ?? app.identifier,
+                    choices: choices
+                )
+                if !pendingSigningChoices.contains(where: { $0.appUUID == uuid }) {
+                    pendingSigningChoices.append(pending)
+                }
+                return
+            }
+            if let single = choices.first {
+                guard single != .downloadOnly, AppOperations.isAllowed(app) else { return }
+                options.signingOption = .default
+                enqueue(job: Job(appUUID: uuid, reason: .autoSign, appIdentifier: options.appIdentifier ?? app.identifier,
+                                 appName: options.appName ?? app.name, options: options, interactive: true, signingChoice: single))
+                return
+            }
+        }
         let cert = AppOperations.certificate(for: baseline ?? app, targetIdentifier: options.appIdentifier)
-        enqueue(app: app, reason: targetAppUUID == nil ? .autoSign : .autoUpdate, certificate: cert, options: options, force: force)
+        enqueue(
+            app: app,
+            reason: (targetAppUUID != nil || baseline != nil) ? .autoUpdate : .autoSign,
+            certificate: cert,
+            options: options,
+            force: force,
+            interactive: force || allowSigningChoicePrompt
+        )
 	}
+
+    func nextPendingSigningChoice() -> PendingSigningChoice? {
+        pendingSigningChoices.removeAll { item in
+            guard let app = _resolveApp(uuid: item.appUUID) else { return true }
+            return !AppOperations.isAllowed(app)
+        }
+        return pendingSigningChoices.first
+    }
+
+    func resolvePendingSigningChoice(id: String, choice: SourceSigningChoice) {
+        guard let index = pendingSigningChoices.firstIndex(where: { $0.id == id }) else { return }
+        let pending = pendingSigningChoices.remove(at: index)
+        enqueueImported(uuid: pending.appUUID, force: true, signingChoice: choice)
+    }
+
+    func cancelPendingSigningChoice(id: String) {
+        pendingSigningChoices.removeAll { $0.id == id }
+    }
 
     func clearInstallError(for identifier: String?) {
         guard let identifier else { return }
@@ -182,10 +242,12 @@ final class AutoSignManager: ObservableObject {
 
     func cancelPending(where matches: (any AppInfoPresentable) -> Bool) {
         queue.removeAll { job in _resolveApp(uuid: job.appUUID).map(matches) ?? true }
+        pendingSigningChoices.removeAll { item in _resolveApp(uuid: item.appUUID).map(matches) ?? true }
         if let job = currentJob, let app = _resolveApp(uuid: job.appUUID), matches(app) { suppressedJobs.insert(job.id) }
     }
 
     private func enqueue(job: Job) {
+		pendingSigningChoices.removeAll { $0.appUUID == job.appUUID }
 		guard currentJob?.appUUID != job.appUUID else { return }
 		guard !queue.contains(where: { $0.appUUID == job.appUUID }) else { return }
 

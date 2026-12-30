@@ -7,7 +7,6 @@ struct PersonalSettings: View {
     @ObservedObject private var direct = DirectInstallation.shared
     @ObservedObject private var remote = RemotePairingInstallation.shared
     @AppStorage("Feather.installationMethod") private var installationMethod = 0
-    @AppStorage("personal.default") private var automatic = false
     @State private var email = ""
     @State private var password = ""
     @State private var remove = false
@@ -30,7 +29,6 @@ struct PersonalSettings: View {
                             PersonalCertificatesView(email: model.selected, team: team)
                         }
                     }
-                    Toggle("新应用默认用个人签名", isOn: $automatic).disabled(!model.configured)
                     Button("移除此账号", role: .destructive) { remove = true }.disabled(model.selected.isEmpty)
                 } header: {
                     Text("签名身份")

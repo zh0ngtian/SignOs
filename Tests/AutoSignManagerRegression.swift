@@ -63,6 +63,9 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
 @MainActor enum AppOperations {
     static var disabled = Set<String>()
     static var availableSourceCertificate: CertificatePair?
+    static var directBaselines: [String: Signed] = [:]
+    static var directChoices: [SourceSigningChoice]? = nil
+    static var baselineCertificates: [String: CertificatePair] = [:]
     static func isAllowed(_ app: AppInfoPresentable) -> Bool { !disabled.contains(app.uuid ?? "") }
     static func packages() -> [any AppInfoPresentable] { [] }
     static func signedResult(for app: AppInfoPresentable) -> Signed? {
@@ -70,9 +73,20 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
         return (try? Storage.shared.context.fetch(Signed.fetchRequest()))?.first { $0.uuid == output }
     }
     static func resumeDeferredUpdates() {}
-    static func certificate(for app: AppInfoPresentable, targetIdentifier: String? = nil) -> CertificatePair? { CertificatePair() }
+    static func certificate(for app: AppInfoPresentable, targetIdentifier: String? = nil) -> CertificatePair? {
+        if let uuid = app.uuid, let cert = baselineCertificates[uuid] { return cert }
+        return CertificatePair()
+    }
     static func sourceCertificate(uuid: String) -> CertificatePair? {
         availableSourceCertificate.flatMap { $0.uuid == uuid ? $0 : nil }
+    }
+    static func directImportBaseline(for app: AppInfoPresentable) -> (any AppInfoPresentable)? {
+        guard let id = app.identifier else { return nil }
+        return directBaselines[id]
+    }
+    static func directImportSigningChoices(for app: AppInfoPresentable) -> [SourceSigningChoice]? {
+        guard AutoSignManager.shared.isAutoSignEnabled, directImportBaseline(for: app) == nil else { return nil }
+        return directChoices
     }
     static func signingError(for app: AppInfoPresentable, certificate: CertificatePair?, targetIdentifier: String? = nil) -> String? { nil }
 }
@@ -132,10 +146,14 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
     static let shared = PersonalSigning()
     var automatic = false
     var receivedIdentity: SourceSigningChoice.PersonalIdentity?
+    var personalSignCalls = 0
+    var lastInteractive = false
     func usesAccount(_ id: String) -> Bool { automatic }
     func sign(_ app: AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool,
               identity: SourceSigningChoice.PersonalIdentity? = nil) async throws -> Signed {
-        precondition(identity != nil && interactive, "Source signing must supply the chosen account and team")
+        precondition(interactive, "Interactive signing must supply interactive == true")
+        personalSignCalls += 1
+        lastInteractive = interactive
         receivedIdentity = identity
         throw NSError(domain: "fixture.personal", code: 1)
     }
@@ -374,7 +392,94 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         precondition(PersonalSigning.shared.receivedIdentity == chosenAccount && FR.signCalls == signCalls)
         manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .downloadOnly)
         precondition(manager.queue.isEmpty)
-        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping and independent signed identities/clones")
+
+        // Direct IPA / URL import signing choice and local baseline reuse.
+        let directNew = Imported(context: Storage.shared.context)
+        directNew.uuid = "direct-new"; directNew.identifier = "fixture.direct.new"; directNew.name = "Direct New"
+        AppOperations.directChoices = [.personal(chosenAccount), .localCertificate(certificate.uuid)]
+
+        // Auto-Sign disabled: neither prompts nor signs.
+        manager.isAutoSignEnabled = false
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.isEmpty && manager.queue.isEmpty && manager.currentJob == nil)
+
+        // Auto-Sign enabled with 2 choices: queues a pending choice instead of signing immediately.
+        manager.isAutoSignEnabled = true
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.count == 1 && manager.nextPendingSigningChoice()?.appUUID == directNew.uuid)
+        precondition(manager.queue.isEmpty && manager.currentJob == nil)
+
+        // Cancelling leaves the imported package unsigned.
+        manager.cancelPendingSigningChoice(id: directNew.uuid!)
+        precondition(manager.pendingSigningChoices.isEmpty && manager.queue.isEmpty && manager.currentJob == nil)
+
+        // Resolving with personal signing uses the chosen account interactively.
+        PersonalSigning.shared.receivedIdentity = nil
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        let pending = manager.nextPendingSigningChoice()!
+        manager.resolvePendingSigningChoice(id: pending.id, choice: .personal(chosenAccount))
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(manager.pendingSigningChoices.isEmpty && PersonalSigning.shared.receivedIdentity == chosenAccount)
+
+        // Resolving with local certificate uses that certificate.
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        manager.resolvePendingSigningChoice(id: directNew.uuid!, choice: .localCertificate(certificate.uuid))
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.lastCertificate === certificate)
+        manager.cancelPending { $0.uuid == directNew.uuid }
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+
+        // Single available choice signs directly without prompting.
+        let signCallsBeforeSingle = FR.signCalls
+        AppOperations.directChoices = [.localCertificate(certificate.uuid)]
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.isEmpty)
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.signCalls == signCallsBeforeSingle + 1 && FR.lastCertificate === certificate)
+        manager.cancelPending { $0.uuid == directNew.uuid }
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+
+        // Download-only (neither personal nor local cert available) neither prompts nor signs.
+        let signCallsBeforeDownloadOnly = FR.signCalls
+        AppOperations.directChoices = [.downloadOnly]
+        manager.enqueueImported(uuid: directNew.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.isEmpty && manager.queue.isEmpty && FR.signCalls == signCallsBeforeDownloadOnly)
+
+        // Existing local signed package (local certificate): does NOT prompt and reuses previous certificate.
+        AppOperations.directChoices = [.personal(chosenAccount), .localCertificate(certificate.uuid)]
+        let existingCert = CertificatePair(); existingCert.uuid = "existing-cert"
+        let existingCertApp = signed("existing-cert-signed", identifier: "fixture.direct.cert")
+        AppOperations.directBaselines["fixture.direct.cert"] = existingCertApp
+        AppOperations.baselineCertificates[existingCertApp.uuid!] = existingCert
+        let directCertUpdate = Imported(context: Storage.shared.context)
+        directCertUpdate.uuid = "direct-cert-update"; directCertUpdate.identifier = "fixture.direct.cert"; directCertUpdate.name = "Direct Cert"
+        PersonalSigning.shared.automatic = false
+        manager.enqueueImported(uuid: directCertUpdate.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.isEmpty, "Existing local signed package must not prompt")
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.lastCertificate === existingCert)
+        manager.cancelPending { $0.uuid == directCertUpdate.uuid }
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+
+        // Existing local signed package (personal signing): does NOT prompt and reuses personal signing interactively.
+        let existingPersonalApp = signed("existing-personal-signed", identifier: "fixture.direct.personal")
+        AppOperations.directBaselines["fixture.direct.personal"] = existingPersonalApp
+        let directPersonalUpdate = Imported(context: Storage.shared.context)
+        directPersonalUpdate.uuid = "direct-personal-update"; directPersonalUpdate.identifier = "fixture.direct.personal"; directPersonalUpdate.name = "Direct Personal"
+        OptionsManager.shared.options.signingOption = .default
+        PersonalSigning.shared.automatic = true
+        PersonalSigning.shared.receivedIdentity = nil
+        let personalCallsBefore = PersonalSigning.shared.personalSignCalls
+        manager.enqueueImported(uuid: directPersonalUpdate.uuid!, allowSigningChoicePrompt: true)
+        precondition(manager.pendingSigningChoices.isEmpty, "Existing local personal signed package must not prompt")
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(PersonalSigning.shared.personalSignCalls == personalCallsBefore + 1
+            && PersonalSigning.shared.receivedIdentity == nil
+            && PersonalSigning.shared.lastInteractive)
+        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, and direct import signing choice / baseline reuse")
         fflush(stdout)
     }
 }

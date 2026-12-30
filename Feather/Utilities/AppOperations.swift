@@ -158,13 +158,7 @@ enum AppOperations {
             applications.first { $0.id == bundle })?.primary
     }
 
-    static func sourceSigningChoices(for provenance: SourceAppProvenance?) -> [SourceSigningChoice]? {
-        guard let provenance, AutoSignManager.shared.isAutoSignEnabled,
-            OptionsManager.shared.options.signingOption == .default else { return nil }
-        let bundle = SourceSubscriptionIdentity.bundleIdentifier(from: provenance.sourceAppIdentifier)
-        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
-        guard acquisitionBaseline(bundle: bundle, target: target)?.uuid == nil else { return nil }
-
+    private static func availableSigningChoices(bundle: String, target: String) -> [SourceSigningChoice] {
         var choices: [SourceSigningChoice] = []
         let personal = PersonalSigning.shared
         let unsupported = ["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier]
@@ -174,6 +168,30 @@ enum AppOperations {
         }
         if let uuid = sourceCertificate()?.uuid { choices.append(.localCertificate(uuid)) }
         return choices.isEmpty ? [.downloadOnly] : choices
+    }
+
+    static func sourceSigningChoices(for provenance: SourceAppProvenance?) -> [SourceSigningChoice]? {
+        guard let provenance, AutoSignManager.shared.isAutoSignEnabled,
+            OptionsManager.shared.options.signingOption == .default else { return nil }
+        let bundle = SourceSubscriptionIdentity.bundleIdentifier(from: provenance.sourceAppIdentifier)
+        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
+        guard acquisitionBaseline(bundle: bundle, target: target)?.uuid == nil else { return nil }
+        return availableSigningChoices(bundle: bundle, target: target)
+    }
+
+    static func directImportBaseline(for app: any AppInfoPresentable) -> (any AppInfoPresentable)? {
+        guard let bundle = originalIdentifier(for: app), !bundle.isEmpty else { return nil }
+        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
+        return installed(for: target).flatMap { $0.uuid == app.uuid ? nil : $0 }
+    }
+
+    static func directImportSigningChoices(for app: any AppInfoPresentable) -> [SourceSigningChoice]? {
+        guard AutoSignManager.shared.isAutoSignEnabled,
+              OptionsManager.shared.options.signingOption == .default,
+              let bundle = originalIdentifier(for: app), !bundle.isEmpty else { return nil }
+        guard directImportBaseline(for: app) == nil else { return nil }
+        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
+        return availableSigningChoices(bundle: bundle, target: target)
     }
 
     static func obtain(url: URL, id: String, provenance: SourceAppProvenance?, signingChoice: SourceSigningChoice?) -> Bool {

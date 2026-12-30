@@ -154,12 +154,18 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 
 		// SignOs: route fresh imports into the background signing queue.
 		let isAutoUpdateDownload = _download?.id.hasPrefix(SignOsAuto.downloadPrefix) ?? false
+		let isDirectImport = _sourceProvenance == nil && _download?.targetAppUUID == nil && _download?.signingChoice == nil && !isAutoUpdateDownload
 		await MainActor.run {
 			if isAutoUpdateDownload {
 				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID)
 			} else {
-				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID,
-				                                       force: _download?.targetAppUUID != nil, signingChoice: _download?.signingChoice)
+				AutoSignManager.shared.enqueueImported(
+					uuid: _uuid,
+					targetAppUUID: _download?.targetAppUUID,
+					force: _download?.targetAppUUID != nil,
+					signingChoice: _download?.signingChoice,
+					allowSigningChoicePrompt: isDirectImport
+				)
 			}
 		}
 		// Subscription removal can race with an import that has already started.

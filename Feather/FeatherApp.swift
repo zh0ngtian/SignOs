@@ -21,12 +21,17 @@ struct FeatherApp: App {
     @ObservedObject private var personal = PersonalSigning.shared
     @ObservedObject private var signing = AutoSignManager.shared
     @State private var showReminder = false
+    @State private var _pendingSigningChoice: AutoSignManager.PendingSigningChoice?
 
 	@StateObject var downloadManager = DownloadManager.shared
 	@StateObject private var autoUpdateManager = AutoUpdateManager.shared
 	@AppStorage("SignOs.biometricLock") private var _biometricLock = false
 	@State private var _isLocked = false
 	let storage = Storage.shared
+
+	private var _canPresentPendingSigningChoice: Bool {
+		scenePhase == .active && !_isLocked && !showReminder && _pendingSigningChoice == nil && !signing.pendingSigningChoices.isEmpty
+	}
 
 	var body: some Scene {
 		WindowGroup {
@@ -89,6 +94,60 @@ struct FeatherApp: App {
                     }
                 }
             } message: { Text("关闭热点会中断其他设备的连接。") }
+            .task(id: "\(_canPresentPendingSigningChoice)|\(signing.pendingSigningChoices.map(\.id).joined(separator: ","))") {
+                guard _canPresentPendingSigningChoice else { return }
+                while !Task.isCancelled {
+                    guard _canPresentPendingSigningChoice else { return }
+                    let root = UIApplication.shared.connectedScenes
+                        .compactMap { $0 as? UIWindowScene }
+                        .flatMap(\.windows)
+                        .first(where: \.isKeyWindow)?.rootViewController
+                    if root?.presentedViewController == nil {
+                        if let next = signing.nextPendingSigningChoice() {
+                            _pendingSigningChoice = next
+                        }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+            }
+            .confirmationDialog(
+                "选择签名方式",
+                isPresented: Binding(
+                    get: { _pendingSigningChoice != nil },
+                    set: { isPresented in
+                        if !isPresented, let pending = _pendingSigningChoice {
+                            _pendingSigningChoice = nil
+                            signing.cancelPendingSigningChoice(id: pending.id)
+                        }
+                    }
+                ),
+                titleVisibility: .visible,
+                presenting: _pendingSigningChoice
+            ) { pending in
+                ForEach(pending.choices, id: \.self) { choice in
+                    switch choice {
+                    case .personal:
+                        Button("Apple 账号个人签名") {
+                            _pendingSigningChoice = nil
+                            signing.resolvePendingSigningChoice(id: pending.id, choice: choice)
+                        }
+                    case .localCertificate:
+                        Button("本地证书签名") {
+                            _pendingSigningChoice = nil
+                            signing.resolvePendingSigningChoice(id: pending.id, choice: choice)
+                        }
+                    case .downloadOnly:
+                        EmptyView()
+                    }
+                }
+                Button(.localized("Cancel"), role: .cancel) {
+                    _pendingSigningChoice = nil
+                    signing.cancelPendingSigningChoice(id: pending.id)
+                }
+            } message: { pending in
+                Text("为「\(pending.appName)」选择本次签名方式。")
+            }
             .onChange(of: _isLocked) { _, value in
                 direct.locked = value
                 RemotePairingInstallation.shared.locked = value

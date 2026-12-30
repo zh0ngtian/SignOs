@@ -114,7 +114,7 @@ final class PersonalSigning: ObservableObject {
             accounts.removeAll { $0.id == selected }
             defaults.set(try JSONEncoder().encode(accounts), forKey: "personal.accounts")
             select("")
-            defaults.set(false, forKey: "personal.default")
+            defaults.removeObject(forKey: "personal.default")
             message = "已移除此账号的本机授权和密钥"
         } catch { message = error.localizedDescription }
     }
@@ -171,10 +171,8 @@ final class PersonalSigning: ObservableObject {
     }
 
     func usesAccount(_ id: String) -> Bool {
-        if let installed = AppOperations.installed(for: id) {
-            return requiresDirect(installed.uuid)
-        }
-        return defaults.bool(forKey: "personal.default")
+        guard let installed = AppOperations.installed(for: id) else { return false }
+        return requiresDirect(installed.uuid)
     }
 
     struct DeviceConnection {
