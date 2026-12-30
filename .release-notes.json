@@ -1,19 +1,31 @@
 {
   "schemaVersion": 1,
-  "batchId": "b713895f-d228-4ac4-9a01-88afc5dbffdc",
+  "batchId": "1e56abcd-2ffe-4fa2-b9a9-01f503ba8abe",
   "language": "zh-Hans",
-  "version": "1.1.44",
-  "buildNumber": "66",
+  "version": "1.1.45",
+  "buildNumber": "67",
   "tasks": [
     {
-      "id": "signos-cellular-reconnect-9b0f78d-20261230",
-      "sha": "9b0f78da08b097e91068f0c02e1a8c453753f142",
+      "id": "signos-pairing-export-2216bad-20261230",
+      "sha": "2216badc1b32d40ffc4873c9abff283d0856c359",
       "changes": [
-        "纯蜂窝网络下的本地回环隧道重连由切换飞行模式改为短暂开关蜂窝数据（约 3 秒），不断通话与蓝牙，并移除通话状态检测。",
-        "修复蜂窝重连时因连接记录索引越界引发的崩溃，并在离线窗口内持续重试建连（遇到配对验证失败立即中止并反馈真实原因）。",
-        "更新「SignOs 连接助手」快捷指令，本机免电脑配对页支持点击「打开『开发者模式』」直接跳转系统「设置 → 隐私与安全 → 开发者模式」，同时提供原地更新助手入口。",
-        "移除本机免电脑配对页多余的 Wi-Fi 要求提示并精简为两步引导；隧道自动连通后自动清理残留错误提示。",
-        "移除应用下载过程中每 10% 弹出的系统下载进度通知，保留安装结果与配对码等关键通知。"
+        "本地回环配对新增「新建独立配对并导出」，可在 iOS 27 及以上免电脑生成独立 pairing.plist 供 OpenMinis 等本机工具使用，不覆盖或断开 SignOs 自身配对",
+        "本地回环配对新增「导出当前配对文件」，导出前进行私钥安全确认并在分享结束后自动清理临时文件"
+      ]
+    },
+    {
+      "id": "signos-pairing-export-2216bad-repair1-20261230",
+      "sha": "2216badc1b32d40ffc4873c9abff283d0856c359",
+      "changes": [
+        "本地回环配对新增「新建独立配对并导出」，可在 iOS 27 及以上免电脑生成独立 pairing.plist 供 OpenMinis 等本机工具使用，不覆盖或断开 SignOs 自身配对",
+        "本地回环配对新增「导出当前配对文件」，导出前进行私钥安全确认并在分享结束后自动清理临时文件"
+      ]
+    },
+    {
+      "id": "signos-pairing-export-2216bad-repair2-20261230",
+      "sha": "9073bc2eef8671b63e4fc9f6651ed02c339bbc9d",
+      "changes": [
+        "直接导入 IPA 和 URL 时支持选择签名方式，并移除新应用默认个人签名开关"
       ]
     }
   ]
