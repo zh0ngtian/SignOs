@@ -108,7 +108,7 @@ struct ApplicationDetailView: View {
                         Button(installTitle) { signer.enqueueInstall(app: signed) }
                             .disabled(isBusy)
                     } else if application.latestSigned == nil, AppOperations.isAllowed(application.primary) {
-                        Button("签名并安装") { signer.enqueue(app: application.primary, force: true) }
+                        Button("签名并安装") { signer.requestSignAndInstall(app: application.primary) }
                             .disabled(isBusy)
                     }
                     if status.isInstalled || (status == .unknown && application.latestSigned != nil) {
@@ -250,7 +250,7 @@ struct ApplicationDetailView: View {
                 Menu("操作") {
                     Button("重新签名") { signing = AnyApp(base: app) }.disabled(!AppOperations.isAllowed(app) || isBusy)
                     if app.isSigned { Button("重新安装") { if let signed = app as? Signed { signer.enqueueInstall(app: signed) } }.disabled(!AppOperations.isAllowed(app) || isBusy) }
-                    else { Button("签名并安装") { signer.enqueue(app: app, force: true) }.disabled(!AppOperations.isAllowed(app) || isBusy) }
+                    else { Button("签名并安装") { signer.requestSignAndInstall(app: app) }.disabled(!AppOperations.isAllowed(app) || isBusy) }
                     Button("导出") { installing = AnyApp(base: app, archive: true) }
                     Button("克隆应用") { signer.cloneApp(app: app) }.disabled(!AppOperations.isAllowed(app) || isBusy)
                     Button("删除本地包", role: .destructive) { deleting = AppPackageDeletion.Request(package: app) }

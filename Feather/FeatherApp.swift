@@ -126,19 +126,11 @@ struct FeatherApp: App {
                 presenting: _pendingSigningChoice
             ) { pending in
                 ForEach(pending.choices, id: \.self) { choice in
-                    switch choice {
-                    case .personal:
-                        Button("Apple 账号个人签名") {
+                    if choice != .downloadOnly {
+                        Button(AppOperations.signingChoiceTitle(choice)) {
                             _pendingSigningChoice = nil
                             signing.resolvePendingSigningChoice(id: pending.id, choice: choice)
                         }
-                    case .localCertificate:
-                        Button("本地证书签名") {
-                            _pendingSigningChoice = nil
-                            signing.resolvePendingSigningChoice(id: pending.id, choice: choice)
-                        }
-                    case .downloadOnly:
-                        EmptyView()
                     }
                 }
                 Button(.localized("Cancel"), role: .cancel) {

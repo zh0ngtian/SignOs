@@ -84,8 +84,8 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
         guard let id = app.identifier else { return nil }
         return directBaselines[id]
     }
-    static func directImportSigningChoices(for app: AppInfoPresentable) -> [SourceSigningChoice]? {
-        guard AutoSignManager.shared.isAutoSignEnabled, directImportBaseline(for: app) == nil else { return nil }
+    static func directImportSigningChoices(for app: AppInfoPresentable, respectAutoSign: Bool = true) -> [SourceSigningChoice]? {
+        guard (!respectAutoSign || AutoSignManager.shared.isAutoSignEnabled), directImportBaseline(for: app) == nil else { return nil }
         return directChoices
     }
     static func signingError(for app: AppInfoPresentable, certificate: CertificatePair?, targetIdentifier: String? = nil) -> String? { nil }
@@ -145,7 +145,10 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
 @MainActor final class PersonalSigning {
     static let shared = PersonalSigning()
     var automatic = false
+    var selectedIdentity: SourceSigningChoice.PersonalIdentity?
     var receivedIdentity: SourceSigningChoice.PersonalIdentity?
+    var lastAppIdentifier: String?
+    var nextSignedResult: Signed?
     var personalSignCalls = 0
     var lastInteractive = false
     func usesAccount(_ id: String) -> Bool { automatic }
@@ -155,6 +158,11 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
         personalSignCalls += 1
         lastInteractive = interactive
         receivedIdentity = identity
+        lastAppIdentifier = options.appIdentifier ?? app.identifier
+        if let result = nextSignedResult {
+            nextSignedResult = nil
+            return result
+        }
         throw NSError(domain: "fixture.personal", code: 1)
     }
     func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" || uuid == "personal-rp" }
@@ -479,7 +487,59 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         precondition(PersonalSigning.shared.personalSignCalls == personalCallsBefore + 1
             && PersonalSigning.shared.receivedIdentity == nil
             && PersonalSigning.shared.lastInteractive)
-        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, and direct import signing choice / baseline reuse")
+
+        // Personal signing failure -> change Bundle ID -> manual continue must reuse personal signing, never fall back to local certificate.
+        PersonalSigning.shared.automatic = false
+        AppOperations.directChoices = [.personal(chosenAccount), .localCertificate(certificate.uuid)]
+        let retryApp = Imported(context: Storage.shared.context)
+        retryApp.uuid = "personal-retry-after-bundle-change"; retryApp.identifier = "fixture.conflict.id"; retryApp.name = "Conflict App"
+        SigningChoiceMemory.clear(for: retryApp.uuid)
+        let signCallsBeforeRetry = FR.signCalls
+        let personalCallsBeforeRetry = PersonalSigning.shared.personalSignCalls
+        manager.enqueueImported(uuid: retryApp.uuid!, force: true, signingChoice: .personal(chosenAccount))
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(PersonalSigning.shared.personalSignCalls == personalCallsBeforeRetry + 1
+            && PersonalSigning.shared.lastAppIdentifier == "fixture.conflict.id"
+            && FR.signCalls == signCallsBeforeRetry)
+        precondition(manager.rememberedSigningChoice(for: retryApp.uuid) == .personal(chosenAccount),
+            "Failed personal signing must keep its explicit signing choice for retry")
+
+        // User changes Bundle ID and taps "Sign & Install" / "Install" -> retries with personal signing & new Bundle ID.
+        preferences.save("fixture.conflict.custom", for: retryApp.identifier!)
+        let retrySigned = signed("personal-retry-output", identifier: "fixture.conflict.custom")
+        PersonalSigning.shared.nextSignedResult = retrySigned
+        PersonalSigning.shared.receivedIdentity = nil
+        manager.requestSignAndInstall(app: retryApp)
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        precondition(PersonalSigning.shared.personalSignCalls == personalCallsBeforeRetry + 2
+            && PersonalSigning.shared.receivedIdentity == chosenAccount
+            && PersonalSigning.shared.lastAppIdentifier == "fixture.conflict.custom"
+            && FR.signCalls == signCallsBeforeRetry,
+            "Continuing install after changing Bundle ID must keep personal signing and use the new Bundle ID")
+        precondition(manager.rememberedSigningChoice(for: retryApp.uuid) == nil,
+            "Successful signing must clear remembered choice")
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+
+        // Unsigned package with no remembered choice and multiple methods prompts even when Auto-Sign is disabled.
+        let unremembered = Imported(context: Storage.shared.context)
+        unremembered.uuid = "manual-choice-prompt"; unremembered.identifier = "fixture.manual.choice"; unremembered.name = "Manual Choice"
+        SigningChoiceMemory.clear(for: unremembered.uuid)
+        manager.isAutoSignEnabled = false
+        let signCallsBeforePrompt = FR.signCalls
+        manager.requestSignAndInstall(app: unremembered)
+        precondition(manager.pendingSigningChoices.count == 1 && manager.nextPendingSigningChoice()?.appUUID == unremembered.uuid
+            && FR.signCalls == signCallsBeforePrompt && manager.queue.isEmpty,
+            "Manual sign on an unsigned app with multiple choices must prompt instead of falling back to local certificate")
+        manager.cancelPendingSigningChoice(id: unremembered.uuid!)
+
+        // Manual sign with neither local cert nor personal signing surfaces an error instead of silently doing nothing.
+        AppOperations.directChoices = [.downloadOnly]
+        manager.requestSignAndInstall(app: unremembered)
+        precondition(manager.installErrors[unremembered.identifier!] != nil && manager.queue.isEmpty)
+        manager.clearInstallError(for: unremembered.identifier)
+
+        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, direct import signing choice / baseline reuse, and retry signing choice preservation")
         fflush(stdout)
     }
 }

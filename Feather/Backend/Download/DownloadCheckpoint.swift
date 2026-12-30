@@ -51,7 +51,7 @@ struct DownloadCheckpoint: Codable, Sendable, Identifiable {
     var schemaVersion = 1
     let id: UUID
     let url: URL
-    let context: Data
+    var context: Data
     var fileName: String
     var representation: Representation?
     var partCount = 1

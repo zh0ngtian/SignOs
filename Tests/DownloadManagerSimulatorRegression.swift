@@ -217,6 +217,23 @@ struct DownloadManagerSimulatorRegression {
         precondition(restoredLegacy?.state == .paused && restoredLegacy?.targetAppUUID == "baseline-uuid" && restoredLegacy?.signingChoice == nil)
         try store.remove(legacy.id)
         print("PASS: older checkpoints restore without a signing choice")
+
+        // Paused download resumed with a new signing choice updates both memory and persisted checkpoint context.
+        let switchingURL = base.appendingPathComponent("range.ipa")
+        let switched = manager.startDownload(from: switchingURL, id: "switch-choice",
+            sourceProvenance: SourceAppProvenance(sourceVersionID: "fixture|switch"),
+            signingChoice: .localCertificate("old-cert"))
+        try await wait("switch-choice progress") { switched.bytesDownloaded > 262144 }
+        manager.pauseDownload(switched)
+        try await wait("switch-choice paused") { switched.state == .paused }
+        let resumedWithPersonal = manager.startDownload(from: switchingURL, id: "switch-choice",
+            sourceProvenance: SourceAppProvenance(sourceVersionID: "fixture|switch"),
+            signingChoice: signingChoice)
+        precondition(resumedWithPersonal === switched && resumedWithPersonal.signingChoice == signingChoice)
+        try await complete(resumedWithPersonal, manager: manager, sha: sha)
+        precondition(FR.receipts["switch-choice"]?.signingChoice == signingChoice,
+            "Paused download reused with a new signing choice must deliver the updated choice")
+        print("PASS: paused download reused with a new signing choice delivers the updated choice")
         print("DownloadManagerSimulatorRegression passed")
     }
 }

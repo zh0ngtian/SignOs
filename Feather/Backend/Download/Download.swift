@@ -19,7 +19,7 @@ final class Download: ObservableObject, Identifiable {
     nonisolated let onlyArchiving: Bool
     nonisolated let sourceProvenance: SourceAppProvenance?
     nonisolated let targetAppUUID: String?
-    nonisolated let signingChoice: SourceSigningChoice?
+    var signingChoice: SourceSigningChoice?
     nonisolated let importUUID: String
     nonisolated let checkpointID: UUID?
     nonisolated let transferDirectory: URL?

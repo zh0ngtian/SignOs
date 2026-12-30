@@ -67,7 +67,7 @@ impl std::fmt::Display for DeveloperRequestFailure {
             Self::Certificate(None) => f.write_str("无法读取或申请开发证书。请检查网络和所选开发者团队后重试。"),
             Self::RegisterAppId(Some(9401)) => f.write_str(concat!(
                 "当前 Apple 开发团队无法注册这个 App 原来的 Bundle ID（Apple 9401）。\n\n",
-                "要继续，请打开该 App 的软件源，点右上角「软件源设置」，在「本机 Bundle ID」为它设置一个新标识，再重试个人签名。\n\n",
+                "要继续，请打开该应用的「应用详情」，在「Bundle ID」中设置一个新标识（本机 Bundle ID），再点「签名并安装」继续个人签名。\n\n",
                 "iPhone 会把它当作独立 App 安装。原 App 的本地数据会留在原 App 里。",
             )),
             Self::RegisterAppId(Some(9416)) => {
@@ -472,7 +472,7 @@ mod tests {
         };
         let conflict = message(9401);
         assert!(conflict.contains("9401") && conflict.contains("本机 Bundle ID"));
-        assert!(conflict.contains("软件源设置") && conflict.contains("独立 App 安装"));
+        assert!(conflict.contains("应用详情") && conflict.contains("独立 App 安装"));
         assert!(conflict.contains("原 App 的本地数据会留在原 App 里"));
         let invalid_name = message(9416);
         assert!(invalid_name.contains("9416") && invalid_name.contains("注册名称"));

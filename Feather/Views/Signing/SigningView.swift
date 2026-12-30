@@ -384,6 +384,7 @@ extension SigningView {
 					actions: [ok]
 				)
 			} else {
+                if !app.isSigned { AutoSignManager.shared.clearRememberedSigningChoice(for: app.uuid) }
                 AutoSignManager.shared.clearInstallError(for: options.appIdentifier)
                 AutoSignManager.shared.clearInstallError(for: app.identifier)
                 UpdateManager.shared.sourceAvailabilityChanged(localApps: AppOperations.packages())

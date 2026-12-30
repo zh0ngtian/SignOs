@@ -26,7 +26,10 @@ extension Storage {
 			let uuid = app.uuid
             try _deleteAppFilesAndRecord(for: app)
             saveContext()
-            if let uuid { UserDefaults.standard.removeObject(forKey: "personal.package." + uuid) }
+            if let uuid {
+                UserDefaults.standard.removeObject(forKey: "personal.package." + uuid)
+                UserDefaults.standard.removeObject(forKey: "SignOs.pendingSigningChoice." + uuid)
+            }
         } catch {
             NSLog("SignOs package cleanup failed: %@", error.localizedDescription)
         }
@@ -59,6 +62,10 @@ extension Storage {
 		}
 		try transaction.save()
 		NSManagedObjectContext.mergeChanges(fromRemoteContextSave: changes, into: [context])
+		if let uuid = app.uuid {
+			UserDefaults.standard.removeObject(forKey: "personal.package." + uuid)
+			UserDefaults.standard.removeObject(forKey: "SignOs.pendingSigningChoice." + uuid)
+		}
 	}
 
 	private func _deleteAppFilesAndRecord(for app: AppInfoPresentable) throws {

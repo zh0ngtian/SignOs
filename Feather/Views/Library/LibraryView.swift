@@ -400,7 +400,7 @@ struct LibraryView: View {
         } else if status.isInstalled {
             WSSearchCapsuleButton(title: "Open") { UIApplication.openApp(with: application.id) }
         } else if AppOperations.isAllowed(application.primary) {
-            WSSearchCapsuleButton(title: "Install") { signer.enqueue(app: application.primary, force: true) }
+            WSSearchCapsuleButton(title: "Install") { signer.requestSignAndInstall(app: application.primary) }
         } else {
             Image(systemName: "pause.circle").foregroundStyle(.secondary)
         }

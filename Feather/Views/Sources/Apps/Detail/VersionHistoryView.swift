@@ -71,13 +71,8 @@ struct VersionHistoryView: View {
 		}
 		.confirmationDialog("选择签名方式", isPresented: $choosingSigning, titleVisibility: .visible) {
 			ForEach(signingChoices, id: \.self) { choice in
-				switch choice {
-				case .personal:
-					Button("Apple 账号个人签名") { _executeDownload(using: choice) }
-				case .localCertificate:
-					Button("本地证书签名") { _executeDownload(using: choice) }
-				case .downloadOnly:
-					EmptyView()
+				if choice != .downloadOnly {
+					Button(AppOperations.signingChoiceTitle(choice)) { _executeDownload(using: choice) }
 				}
 			}
 			Button(.localized("Cancel"), role: .cancel) { pendingVersion = nil }

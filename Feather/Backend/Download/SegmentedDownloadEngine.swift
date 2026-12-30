@@ -36,6 +36,11 @@ actor SegmentedDownloadEngine {
 
     func checkpoint() -> DownloadCheckpoint { record }
 
+    func updateContext(_ context: Data) throws {
+        record.context = context
+        try store.save(record)
+    }
+
     func savedProgress() throws -> Progress {
         let bytes = try (0..<record.partCount).reduce(Int64(0)) { sum, index in sum + (try store.size(store.part(record.id, index))) }
         return Progress(bytes: bytes, total: record.representation?.length ?? 0)

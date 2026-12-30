@@ -82,13 +82,8 @@ private struct SourceGetButton<Label: View>: View {
         .disabled(url == nil)
         .confirmationDialog("选择签名方式", isPresented: $choosing, titleVisibility: .visible) {
             ForEach(choices, id: \.self) { choice in
-                switch choice {
-                case .personal:
-                    Button("Apple 账号个人签名") { obtain(using: choice) }
-                case .localCertificate:
-                    Button("本地证书签名") { obtain(using: choice) }
-                case .downloadOnly:
-                    EmptyView()
+                if choice != .downloadOnly {
+                    Button(AppOperations.signingChoiceTitle(choice)) { obtain(using: choice) }
                 }
             }
             Button(.localized("Cancel"), role: .cancel) {}
@@ -136,6 +131,8 @@ struct WSOneViewGetButton: View {
 	@State private var _presentingInstall = false
 	@State private var _presentingSign = false
 	@State private var _pendingInstall: Signed?
+	@State private var _needsSignChoices: [SourceSigningChoice] = []
+	@State private var _choosingNeedsSign = false
 
 	var body: some View {
 		let tracker = OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt)
@@ -174,7 +171,7 @@ struct WSOneViewGetButton: View {
 				.frame(width: 56)
 			case .needsSign:
 				Button {
-					_presentingSign = true
+					_handleNeedsSign()
 				} label: {
 					Text(.localized("Sign & Install"))
 						.lineLimit(0)
@@ -224,6 +221,14 @@ struct WSOneViewGetButton: View {
 			Button(.localized("OK"), role: .cancel) { _dismissInstallError() }
 		} message: {
 			Text(_installError ?? "")
+		}
+		.confirmationDialog("选择签名方式", isPresented: $_choosingNeedsSign, titleVisibility: .visible) {
+			ForEach(_needsSignChoices, id: \.self) { choice in
+				if choice != .downloadOnly {
+					Button(AppOperations.signingChoiceTitle(choice)) { _executeNeedsSign(using: choice) }
+				}
+			}
+			Button(.localized("Cancel"), role: .cancel) {}
 		}
         .disabled(phase != .installed && !SourcePolicy.isEnabled(url: sourceURL, identifier: source?.id))
 		.sheet(isPresented: $_presentingInstall) {
@@ -277,6 +282,43 @@ struct WSOneViewGetButton: View {
 			.filter { $0.identifier == app.id && AppOperations.matchesSourcePackage($0, provenance: _provenance()) && (_provenance() != nil || ($0.date ?? .distantPast) >= _startedAt || $0.version == app.currentVersion) }
 			.max { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
 	}
+
+	private func _handleNeedsSign() {
+		guard let imported = _newestImported(), let uuid = imported.uuid else { return }
+		if autoSignManager.rememberedSigningChoice(for: uuid) != nil {
+			autoSignManager.requestSignAndInstall(app: imported)
+			return
+		}
+		let available = AppOperations.directImportSigningChoices(for: imported, respectAutoSign: false) ?? []
+		if available.count > 1 {
+			_needsSignChoices = available
+			_choosingNeedsSign = true
+		} else if let single = available.first {
+			_executeNeedsSign(using: single)
+		} else {
+			_presentingSign = true
+		}
+	}
+
+	private func _executeNeedsSign(using choice: SourceSigningChoice) {
+		guard let imported = _newestImported(), let uuid = imported.uuid else { return }
+		switch choice {
+		case .personal:
+			autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
+		case .localCertificate:
+			if autoSignManager.isAutoSignEnabled {
+				autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
+			} else {
+				_presentingSign = true
+			}
+		case .downloadOnly:
+			if autoSignManager.isAutoSignEnabled {
+				autoSignManager.requestSignAndInstall(app: imported)
+			} else {
+				_presentingSign = true
+			}
+		}
+	}
 }
 
 // MARK: - The one-view sheet
@@ -308,6 +350,9 @@ struct OneViewInstallView: View {
 	@State private var _pendingInstall: Signed?
 	@State private var _tappedGet = false
 	@State private var _installError: String?
+	@State private var _pendingNeedsSignImport: Imported?
+	@State private var _needsSignChoices: [SourceSigningChoice] = []
+	@State private var _choosingNeedsSign = false
 
 	private var tracker: OneViewTracker {
 		OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt)
@@ -415,6 +460,14 @@ struct OneViewInstallView: View {
 				Button(.localized("OK"), role: .cancel) { _dismissInstallError() }
 			} message: {
 				Text(_installError ?? "")
+			}
+			.confirmationDialog("选择签名方式", isPresented: $_choosingNeedsSign, titleVisibility: .visible) {
+				ForEach(_needsSignChoices, id: \.self) { choice in
+					if choice != .downloadOnly {
+						Button(AppOperations.signingChoiceTitle(choice)) { _executeNeedsSign(using: choice) }
+					}
+				}
+				Button(.localized("Cancel"), role: .cancel) { _pendingNeedsSignImport = nil }
 			}
 			.sheet(isPresented: $_presentingInstall) {
 				if let installed = _newestInstalled {
@@ -554,6 +607,45 @@ extension OneViewInstallView {
 	}
 
 	private func _dismissAndPresentSign(_ imported: Imported) {
-		_signingApp = imported
+		guard let uuid = imported.uuid else {
+			_signingApp = imported
+			return
+		}
+		if autoSignManager.rememberedSigningChoice(for: uuid) != nil {
+			autoSignManager.requestSignAndInstall(app: imported)
+			return
+		}
+		let available = AppOperations.directImportSigningChoices(for: imported, respectAutoSign: false) ?? []
+		if available.count > 1 {
+			_pendingNeedsSignImport = imported
+			_needsSignChoices = available
+			_choosingNeedsSign = true
+		} else if let single = available.first {
+			_pendingNeedsSignImport = imported
+			_executeNeedsSign(using: single)
+		} else {
+			_signingApp = imported
+		}
+	}
+
+	private func _executeNeedsSign(using choice: SourceSigningChoice) {
+		guard let imported = _pendingNeedsSignImport ?? _newestImported, let uuid = imported.uuid else { return }
+		_pendingNeedsSignImport = nil
+		switch choice {
+		case .personal:
+			autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
+		case .localCertificate:
+			if autoSignManager.isAutoSignEnabled {
+				autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
+			} else {
+				_signingApp = imported
+			}
+		case .downloadOnly:
+			if autoSignManager.isAutoSignEnabled {
+				autoSignManager.requestSignAndInstall(app: imported)
+			} else {
+				_signingApp = imported
+			}
+		}
 	}
 }

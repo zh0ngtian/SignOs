@@ -43,6 +43,9 @@ struct ApplicationBundleIdentifierView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
                     AppBundleIdentifierPreferences.shared.save(normalizedIdentifier, for: originalIdentifier)
+                    AutoSignManager.shared.clearInstallError(for: originalIdentifier)
+                    AutoSignManager.shared.clearInstallError(for: savedIdentifier)
+                    AutoSignManager.shared.clearInstallError(for: normalizedIdentifier)
                     UpdateManager.shared.sourceAvailabilityChanged(localApps: AppOperations.packages())
                     AutoUpdateManager.shared.updateBadgeFromState()
                     dismiss()

@@ -154,20 +154,49 @@ enum AppOperations {
 
     private static func acquisitionBaseline(bundle: String, target: String) -> (any AppInfoPresentable)? {
         let applications = AppInventory.applications(packages())
-        return (applications.first { $0.id == target && originalIdentifier(for: $0.primary) == bundle } ??
-            applications.first { $0.id == bundle })?.primary
+        if let matched = applications.first(where: { $0.id == target && originalIdentifier(for: $0.primary) == bundle })?.latestSigned {
+            return matched
+        }
+        guard target == bundle else { return nil }
+        return applications.first { $0.id == bundle }?.latestSigned
     }
 
-    private static func availableSigningChoices(bundle: String, target: String) -> [SourceSigningChoice] {
+    private static func supportsPersonalSigning(app: (any AppInfoPresentable)?) -> Bool {
+        guard let app, let root = Storage.shared.getAppDirectory(for: app) else { return true }
+        return !["PlugIns", "Watch", "AppClips"].contains {
+            FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+        }
+    }
+
+    private static func availableSigningChoices(
+        bundle: String,
+        target: String,
+        app: (any AppInfoPresentable)? = nil
+    ) -> [SourceSigningChoice] {
         var choices: [SourceSigningChoice] = []
         let personal = PersonalSigning.shared
         let unsupported = ["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier]
         if personal.configured, !unsupported.contains(bundle), !unsupported.contains(target),
-            OptionsManager.shared.options.appEntitlementsFile == nil, personal.hasAvailableDevicePairing {
+            OptionsManager.shared.options.appEntitlementsFile == nil, personal.hasAvailableDevicePairing,
+            supportsPersonalSigning(app: app) {
             choices.append(.personal(.init(email: personal.selected, team: personal.team)))
         }
         if let uuid = sourceCertificate()?.uuid { choices.append(.localCertificate(uuid)) }
         return choices.isEmpty ? [.downloadOnly] : choices
+    }
+
+    static func signingChoiceTitle(_ choice: SourceSigningChoice) -> String {
+        switch choice {
+        case .personal(let identity):
+            return identity.team.isEmpty ? "Apple 账号个人签名" : "Apple 账号个人签名（\(identity.team)）"
+        case .localCertificate(let uuid):
+            if let name = sourceCertificate(uuid: uuid)?.nickname, !name.isEmpty {
+                return "本地证书签名（\(name)）"
+            }
+            return "本地证书签名"
+        case .downloadOnly:
+            return "仅下载"
+        }
     }
 
     static func sourceSigningChoices(for provenance: SourceAppProvenance?) -> [SourceSigningChoice]? {
@@ -185,13 +214,16 @@ enum AppOperations {
         return installed(for: target).flatMap { $0.uuid == app.uuid ? nil : $0 }
     }
 
-    static func directImportSigningChoices(for app: any AppInfoPresentable) -> [SourceSigningChoice]? {
-        guard AutoSignManager.shared.isAutoSignEnabled,
+    static func directImportSigningChoices(
+        for app: any AppInfoPresentable,
+        respectAutoSign: Bool = true
+    ) -> [SourceSigningChoice]? {
+        guard (!respectAutoSign || AutoSignManager.shared.isAutoSignEnabled),
               OptionsManager.shared.options.signingOption == .default,
               let bundle = originalIdentifier(for: app), !bundle.isEmpty else { return nil }
         guard directImportBaseline(for: app) == nil else { return nil }
         let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
-        return availableSigningChoices(bundle: bundle, target: target)
+        return availableSigningChoices(bundle: bundle, target: target, app: app)
     }
 
     static func obtain(url: URL, id: String, provenance: SourceAppProvenance?, signingChoice: SourceSigningChoice?) -> Bool {
@@ -266,9 +298,20 @@ enum AppOperations {
                 matchesSourcePackage($0, provenance: origin) && isPackageAvailable($0)
             }
         if let cached {
-            if let signed = cached as? Signed, signed.identifier == targetIdentifier, signed.certificate?.uuid == target?.uuid,
-                signed.certificate.map(isValid) ?? true,
-                (signed.date ?? .distantPast) >= (baseline?.date ?? .distantPast) {
+            let canReuseSigned: Bool
+            if let signed = cached as? Signed, signed.identifier == targetIdentifier,
+               (signed.date ?? .distantPast) >= (baseline?.date ?? .distantPast) {
+                if PersonalSigning.shared.requiresDirect(signed.uuid) {
+                    canReuseSigned = PersonalSigning.shared.hasValidPackage(signed.uuid)
+                } else {
+                    canReuseSigned = signed.certificate != nil
+                        && signed.certificate?.uuid == target?.uuid
+                        && signed.certificate.map(isValid) == true
+                }
+            } else {
+                canReuseSigned = false
+            }
+            if canReuseSigned, let signed = cached as? Signed {
                 AutoSignManager.shared.enqueueInstall(app: signed, interactive: !automatic)
             } else {
                 let signingOptions = signingOptions(for: cached, updating: baseline)

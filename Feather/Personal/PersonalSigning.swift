@@ -71,6 +71,9 @@ final class PersonalSigning: ObservableObject {
 
     var teams: [PersonalTeam] { accounts.first { $0.id == selected }?.teams ?? [] }
     var configured: Bool { !team.isEmpty && teams.contains { $0.id == team } }
+    var selectedIdentity: SourceSigningChoice.PersonalIdentity? {
+        configured ? .init(email: selected, team: team) : nil
+    }
     var threshold: TimeInterval { Double(renewThresholdDays) * 86400 }
     var due: [Record] { records.values.filter { $0.expires.timeIntervalSinceNow <= threshold } }
     private let defaults = UserDefaults.standard
@@ -345,6 +348,11 @@ final class PersonalSigning: ObservableObject {
     }
 
     func requiresDirect(_ uuid: String?) -> Bool { owner(uuid) != nil }
+
+    func hasValidPackage(_ uuid: String?) -> Bool {
+        guard let record = owner(uuid) else { return false }
+        return record.expires > Date()
+    }
 
     func installed(_ app: any AppInfoPresentable) {
         guard var record = owner(app.uuid), app.identifier == record.id else { return }

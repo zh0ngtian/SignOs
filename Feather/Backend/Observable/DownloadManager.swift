@@ -75,6 +75,16 @@ final class DownloadManager: NSObject, ObservableObject {
             $0.url == url && ($0.sourceProvenance != nil) == (sourceProvenance != nil)
                 && $0.sourceProvenance?.sourceVersionID == sourceProvenance?.sourceVersionID && $0.targetAppUUID == targetAppUUID
         }) {
+            if existing.canContinue, let signingChoice, existing.signingChoice != signingChoice {
+                existing.signingChoice = signingChoice
+                if let checkpointID = existing.checkpointID, let engine = engines[checkpointID] {
+                    let updated = Context(id: existing.id, provenance: existing.sourceProvenance,
+                                          targetAppUUID: existing.targetAppUUID, signingChoice: signingChoice)
+                    if let data = try? JSONEncoder().encode(updated) {
+                        Task { try? await engine.updateContext(data) }
+                    }
+                }
+            }
             resumeDownload(existing)
             return existing
         }

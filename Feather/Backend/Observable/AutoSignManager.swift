@@ -144,7 +144,34 @@ final class AutoSignManager: ObservableObject {
 			certificate: certificate,
 			options: options, personal: personal, interactive: interactive ?? force
 		)
+		if !app.isSigned, personal, let identity = PersonalSigning.shared.selectedIdentity {
+			SigningChoiceMemory.save(.personal(identity), for: uuid)
+		}
 		enqueue(job: job)
+	}
+
+	func rememberedSigningChoice(for appUUID: String?) -> SourceSigningChoice? {
+		SigningChoiceMemory.load(for: appUUID)
+	}
+
+	func clearRememberedSigningChoice(for appUUID: String?) {
+		SigningChoiceMemory.clear(for: appUUID)
+	}
+
+	/// Unified entry point for manually signing and installing an unsigned local package.
+	/// Reuses the last explicitly chosen signing method when retrying after a failure,
+	/// or prompts when multiple signing methods are available and no method was recorded.
+	func requestSignAndInstall(app: AppInfoPresentable) {
+		guard !app.isSigned, let uuid = app.uuid else {
+			enqueue(app: app, force: true)
+			return
+		}
+		guard AppOperations.isAllowed(app) else { return }
+		if let remembered = SigningChoiceMemory.load(for: uuid) {
+			enqueueImported(uuid: uuid, force: true, signingChoice: remembered)
+			return
+		}
+		enqueueImported(uuid: uuid, force: true, allowSigningChoicePrompt: true)
 	}
 
 	/// Clones an app: same app, new identity, parallel install.
@@ -178,13 +205,14 @@ final class AutoSignManager: ObservableObject {
         var options = AppOperations.signingOptions(for: app, updating: baseline)
         if let signingChoice {
             guard AppOperations.isAllowed(app) else { return }
+            SigningChoiceMemory.save(signingChoice, for: uuid)
             options.signingOption = .default
             enqueue(job: Job(appUUID: uuid, reason: .autoSign, appIdentifier: options.appIdentifier ?? app.identifier,
                              appName: options.appName ?? app.name, options: options, interactive: true, signingChoice: signingChoice))
             return
         }
         if allowSigningChoicePrompt, baseline == nil,
-           let choices = AppOperations.directImportSigningChoices(for: app) {
+           let choices = AppOperations.directImportSigningChoices(for: app, respectAutoSign: !force) {
             if choices.count > 1 {
                 guard AppOperations.isAllowed(app) else { return }
                 let pending = PendingSigningChoice(
@@ -199,7 +227,16 @@ final class AutoSignManager: ObservableObject {
                 return
             }
             if let single = choices.first {
-                guard single != .downloadOnly, AppOperations.isAllowed(app) else { return }
+                if single == .downloadOnly {
+                    if force {
+                        let message = "暂无可用签名方式，请在设置中导入有效证书，或登录 Apple 账号并完成设备配对。"
+                        lastErrorMessage = message
+                        if let id = options.appIdentifier ?? app.identifier { installErrors[id] = message }
+                    }
+                    return
+                }
+                guard AppOperations.isAllowed(app) else { return }
+                SigningChoiceMemory.save(single, for: uuid)
                 options.signingOption = .default
                 enqueue(job: Job(appUUID: uuid, reason: .autoSign, appIdentifier: options.appIdentifier ?? app.identifier,
                                  appName: options.appName ?? app.name, options: options, interactive: true, signingChoice: single))
@@ -299,6 +336,7 @@ final class AutoSignManager: ObservableObject {
             do {
                 let signed = try await PersonalSigning.shared.sign(app, options: options, explicit: job.personal,
                                                                   interactive: job.interactive, identity: personalIdentity)
+                if !app.isSigned { SigningChoiceMemory.clear(for: job.appUUID) }
                 guard !suppressedJobs.contains(job.id), AppOperations.isAllowed(signed) else { return }
                 if let uuid = signed.uuid {
                     InstallPackageRetention.shared.schedule(for: uuid,
@@ -387,6 +425,7 @@ final class AutoSignManager: ObservableObject {
 			lastErrorMessage = .localized("Signing did not produce a new app entry.")
 			return
 		}
+        if !app.isSigned { SigningChoiceMemory.clear(for: job.appUUID) }
 
         let signedApps = _signedApps().filter { $0.identifier == newest.identifier }
 		if let uuid = newest.uuid {

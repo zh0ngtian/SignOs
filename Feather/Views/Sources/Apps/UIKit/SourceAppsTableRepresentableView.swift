@@ -330,12 +330,23 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
 							version: version
 						)
 						let choices = AppOperations.sourceSigningChoices(for: provenance) ?? []
-						_ = AppOperations.obtain(
-							url: url,
-							id: entry.app.currentUniqueId,
-							provenance: provenance,
-							signingChoice: choices.first
-						)
+						if choices.count > 1 {
+							self._presentSigningChoices(choices, in: tableView, at: indexPath) { choice in
+								_ = AppOperations.obtain(
+									url: url,
+									id: entry.app.currentUniqueId,
+									provenance: provenance,
+									signingChoice: choice
+								)
+							}
+						} else {
+							_ = AppOperations.obtain(
+								url: url,
+								id: entry.app.currentUniqueId,
+								provenance: provenance,
+								signingChoice: choices.first
+							)
+						}
 					}
 				}, image: UIImage(systemName: "arrow.down"))
 			)
@@ -345,6 +356,33 @@ extension SourceAppsTableRepresentableView { class Coordinator: NSObject, UITabl
 	}
 	
 	// MARK: Actions
+
+	@MainActor
+	private func _presentSigningChoices(
+		_ choices: [SourceSigningChoice],
+		in tableView: UITableView,
+		at indexPath: IndexPath,
+		onSelect: @escaping (SourceSigningChoice) -> Void
+	) {
+		guard let presenter = UIApplication.topViewController() else { return }
+		let sheet = UIAlertController(title: "选择签名方式", message: nil, preferredStyle: .actionSheet)
+		for choice in choices where choice != .downloadOnly {
+			sheet.addAction(UIAlertAction(title: AppOperations.signingChoiceTitle(choice), style: .default) { _ in
+				onSelect(choice)
+			})
+		}
+		sheet.addAction(UIAlertAction(title: .localized("Cancel"), style: .cancel))
+		if let popover = sheet.popoverPresentationController {
+			if let cell = tableView.cellForRow(at: indexPath) {
+				popover.sourceView = cell
+				popover.sourceRect = cell.bounds
+			} else {
+				popover.sourceView = tableView
+				popover.sourceRect = CGRect(x: tableView.bounds.midX, y: tableView.bounds.midY, width: 1, height: 1)
+			}
+		}
+		presenter.present(sheet, animated: true)
+	}
 	
 	private func _contextActions(
 		for app: ASRepository.App,
