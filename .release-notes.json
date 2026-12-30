@@ -1,31 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "1e56abcd-2ffe-4fa2-b9a9-01f503ba8abe",
+  "batchId": "f8d5f2fc-56ec-49ad-bb4b-6aa570ff2ddc",
   "language": "zh-Hans",
-  "version": "1.1.45",
-  "buildNumber": "67",
+  "version": "1.1.46",
+  "buildNumber": "68",
   "tasks": [
     {
-      "id": "signos-pairing-export-2216bad-20261230",
-      "sha": "2216badc1b32d40ffc4873c9abff283d0856c359",
+      "id": "signos-pair-host-unique-id-89d760d-20261230",
+      "sha": "89d760d9e7bd769cd022629040c1788f432b8621",
       "changes": [
-        "本地回环配对新增「新建独立配对并导出」，可在 iOS 27 及以上免电脑生成独立 pairing.plist 供 OpenMinis 等本机工具使用，不覆盖或断开 SignOs 自身配对",
-        "本地回环配对新增「导出当前配对文件」，导出前进行私钥安全确认并在分享结束后自动清理临时文件"
-      ]
-    },
-    {
-      "id": "signos-pairing-export-2216bad-repair1-20261230",
-      "sha": "2216badc1b32d40ffc4873c9abff283d0856c359",
-      "changes": [
-        "本地回环配对新增「新建独立配对并导出」，可在 iOS 27 及以上免电脑生成独立 pairing.plist 供 OpenMinis 等本机工具使用，不覆盖或断开 SignOs 自身配对",
-        "本地回环配对新增「导出当前配对文件」，导出前进行私钥安全确认并在分享结束后自动清理临时文件"
-      ]
-    },
-    {
-      "id": "signos-pairing-export-2216bad-repair2-20261230",
-      "sha": "9073bc2eef8671b63e4fc9f6651ed02c339bbc9d",
-      "changes": [
-        "直接导入 IPA 和 URL 时支持选择签名方式，并移除新应用默认个人签名开关"
+        "修复本机免电脑配对与新建独立配对复用固定主机标识导致系统配对记录互相覆盖的问题，每次配对均生成唯一随机序列号、MAC/蓝牙地址与设备标识",
+        "优化本机隧道配对验证错误提示，明确区分系统配对记录失效或被覆盖与临时连接中断，便于快速重新配对"
       ]
     }
   ]
