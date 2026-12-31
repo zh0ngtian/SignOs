@@ -26,6 +26,7 @@ async fn lookup(
     dev: &mut (impl CertificatesApi + Send),
     team: &DeveloperTeam,
     key: &RsaPrivateKey,
+    fingerprint: Option<&[u8]>,
 ) -> Result<Option<CertificateIdentity>, Report> {
     let public = key.to_public_key().to_pkcs1_der()?;
     let certificates = dev.list_ios_certs(team).await.context(Message(
@@ -39,11 +40,14 @@ async fn lookup(
         }) {
             continue;
         }
-        let Some(certificate) = entry
-            .cert_content
-            .as_ref()
-            .and_then(|data| Certificate::from_der(data.as_ref()).ok())
-        else {
+        let Some(data) = entry.cert_content.as_ref() else {
+            incomplete = true;
+            continue;
+        };
+        if fingerprint.is_some_and(|expected| &Sha256::digest(data.as_ref())[..] != expected) {
+            continue;
+        }
+        let Ok(certificate) = Certificate::from_der(data.as_ref()) else {
             incomplete = true;
             continue;
         };
@@ -85,6 +89,24 @@ fn signing_request(key: &RsaPrivateKey) -> Result<String, Report> {
     Ok(params.serialize_request(&pair)?.pem()?)
 }
 
+// Updates must never create a replacement key or submit a CSR.
+pub(super) async fn existing(
+    dev: &mut (impl CertificatesApi + Send),
+    team: &DeveloperTeam,
+    email: &str,
+    vault: &Vault,
+    fingerprint: &[u8],
+) -> Result<CertificateIdentity, Report> {
+    let bytes = vault
+        .retrieve_data(&key_path(email, team))?
+        .ok_or_else(|| report!(Message("本机缺少原开发证书的私钥，请在应用详情重新签名。")))?;
+    let key = RsaPrivateKey::from_pkcs8_der(&bytes)
+        .context(Message("无法读取本机签名私钥，请检查签名账号。"))?;
+    Ok(lookup(dev, team, &key, Some(fingerprint))
+        .await?
+        .ok_or_else(|| report!(Message("原开发证书已失效或不可用，请在应用详情重新签名。")))?)
+}
+
 pub(super) async fn prepare(
     dev: &mut (impl CertificatesApi + Send),
     team: &DeveloperTeam,
@@ -98,7 +120,7 @@ pub(super) async fn prepare(
                 .context(Message("无法读取本机签名私钥，请检查签名账号。"))?;
             // Confirm a miss before issuing. An error is never evidence of a missing certificate.
             for _ in 0..2 {
-                if let Some(identity) = lookup(dev, team, &key).await? {
+                if let Some(identity) = lookup(dev, team, &key, None).await? {
                     return Ok(identity);
                 }
             }
@@ -118,13 +140,13 @@ pub(super) async fn prepare(
         .await;
     if let Err(error) = submitted {
         if DeveloperRequestFailure::developer_code(&error) == Some(7460)
-            && let Some(identity) = lookup(dev, team, &key).await?
+            && let Some(identity) = lookup(dev, team, &key, None).await?
         {
             return Ok(identity);
         }
         return Err(DeveloperRequestFailure::certificate(error));
     }
-    let Some(identity) = lookup(dev, team, &key).await? else {
+    let Some(identity) = lookup(dev, team, &key, None).await? else {
         bail!(Message(
             "Apple 已受理申请，暂时查不到与本机匹配的开发证书。请稍后重试。"
         ))
@@ -238,6 +260,27 @@ mod tests {
             .unwrap()
             .block_on(async {
                 let mut dev = Service::default();
+                let fingerprint = Sha256::digest(cert.der().as_ref());
+                let empty = Vault(Arc::new(Mutex::new(Default::default())));
+                assert!(
+                    existing(&mut dev, &team, email, &empty, &fingerprint)
+                        .await
+                        .is_err()
+                );
+                assert!(empty.retrieve_data(&legacy).unwrap().is_none());
+                dev.replies.push_back(Ok(vec![entry.clone()]));
+                assert!(
+                    existing(&mut dev, &team, email, &vault, &[0; 32])
+                        .await
+                        .is_err()
+                );
+                dev.replies.push_back(Ok(vec![entry.clone()]));
+                assert!(
+                    existing(&mut dev, &team, email, &vault, &fingerprint)
+                        .await
+                        .is_ok()
+                );
+                assert_eq!(dev.submissions, 0);
                 dev.replies.push_back(Err(report!("network").into()));
                 assert!(prepare(&mut dev, &team, email, &vault).await.is_err());
                 dev.replies.push_back(Ok(vec![incomplete.clone()]));

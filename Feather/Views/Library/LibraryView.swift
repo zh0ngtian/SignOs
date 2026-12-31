@@ -415,8 +415,8 @@ struct LibraryView: View {
 
     private func download(for application: ManagedApplication) -> Download? {
         downloads.downloads.first { download in
-            application.packages.contains { $0.uuid == download.targetAppUUID } ||
-            download.sourceProvenance.map {
+            if let target = download.targetAppUUID { return application.packages.contains { $0.uuid == target } }
+            return download.sourceProvenance.map {
                 AppBundleIdentifierPreferences.shared.identifier(for: SourceSubscriptionIdentity.bundleIdentifier(from: $0.sourceAppIdentifier)) == application.id
             } == true
         }

@@ -26,7 +26,12 @@ final class AutoSignManager: ObservableObject {
 		case renewal
 	}
 
-	struct Job: Identifiable {
+	struct UpdateTarget {
+        let baselineUUID: String
+        let identity: UpdateSigningIdentity
+    }
+
+    struct Job: Identifiable {
 		let id = UUID().uuidString
 		let appUUID: String
 		let reason: Reason
@@ -39,6 +44,7 @@ final class AutoSignManager: ObservableObject {
         var personal = false
         var interactive = false
         var signingChoice: SourceSigningChoice? = nil
+        var update: UpdateTarget? = nil
 	}
 
 	struct PendingSigningChoice: Identifiable, Equatable {
@@ -108,7 +114,7 @@ final class AutoSignManager: ObservableObject {
 	// MARK: - Enqueueing
 
 	/// Reuse an already signed update without creating another signed copy.
-	func enqueueInstall(app: Signed, interactive: Bool = true) {
+	func enqueueInstall(app: Signed, interactive: Bool = true, update: UpdateTarget? = nil) {
 		guard let uuid = app.uuid, AppOperations.isAllowed(app), !SourceAccessManager.shared.hasActiveApplication(app.identifier ?? "") else { return }
 		if let versionID = Storage.shared.sourceMetadata(for: app)?.sourceVersionID {
 			let jobs = queue + (currentJob.map { [$0] } ?? [])
@@ -118,7 +124,7 @@ final class AutoSignManager: ObservableObject {
 		}
 		enqueue(job: Job(
 			appUUID: uuid, reason: .autoUpdate,
-			appIdentifier: app.identifier, appName: app.name, installOnly: true, interactive: interactive
+			appIdentifier: app.identifier, appName: app.name, installOnly: true, interactive: interactive, update: update
 		))
 	}
 
@@ -189,6 +195,33 @@ final class AutoSignManager: ObservableObject {
 		enqueue(app: app, reason: .autoSign, certificate: certificate, options: options, force: true)
 	}
 
+    func stopUpdate(for identifier: String?, name: String?,
+                    message: String = "原签名身份不可用或已变更，已停止更新。请检查原 Apple 账号或证书，或在应用详情重新签名。") {
+        lastErrorMessage = message
+        if let identifier { installErrors[identifier] = message }
+        ActivityLog.shared.log(.failed, app: name ?? identifier ?? "应用", detail: message)
+    }
+
+    func enqueueUpdate(app: any AppInfoPresentable, baseline: Signed,
+                       expectedChoice: SourceSigningChoice?, force: Bool, interactive: Bool) {
+        guard let uuid = app.uuid, AppOperations.isAllowed(app) else { return }
+        guard let baselineUUID = baseline.uuid, let identity = UpdateSigningIdentity(baseline),
+              expectedChoice == nil || expectedChoice == identity.choice else {
+            stopUpdate(for: baseline.identifier, name: baseline.name)
+            return
+        }
+        let update = UpdateTarget(baselineUUID: baselineUUID, identity: identity)
+        if let cached = app as? Signed, identity.canInstall(cached, over: baseline) {
+            enqueueInstall(app: cached, interactive: interactive, update: update)
+            return
+        }
+        guard force || isAutoSignEnabled else { return }
+        let options = AppOperations.signingOptions(for: app, updating: baseline)
+        enqueue(job: Job(appUUID: uuid, reason: .autoUpdate, appIdentifier: identity.identifier,
+                         appName: options.appName ?? app.name, options: options, interactive: interactive,
+                         signingChoice: identity.choice, update: update))
+    }
+
 	/// Resolves an imported app by uuid and queues it. Safe to call for
 	/// every import: duplicates and already signed apps are filtered.
 	func enqueueImported(uuid: String, targetAppUUID: String? = nil, force: Bool = false,
@@ -200,8 +233,21 @@ final class AutoSignManager: ObservableObject {
 		request.predicate = NSPredicate(format: "uuid == %@", uuid)
 		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return }
 
-        let baseline = targetAppUUID.flatMap { _resolveApp(uuid: $0) }
-            ?? (allowSigningChoicePrompt ? AppOperations.directImportBaseline(for: app) : nil)
+        let baseline: (any AppInfoPresentable)?
+        if let targetAppUUID {
+            guard let target = _resolveApp(uuid: targetAppUUID) else {
+                stopUpdate(for: app.identifier, name: app.name, message: "找不到原应用包，已停止更新。请重新检查更新。")
+                return
+            }
+            baseline = target
+        } else {
+            baseline = allowSigningChoicePrompt ? AppOperations.directImportBaseline(for: app) : nil
+        }
+        if let signed = baseline as? Signed {
+            enqueueUpdate(app: app, baseline: signed, expectedChoice: signingChoice,
+                          force: force, interactive: force || allowSigningChoicePrompt)
+            return
+        }
         var options = AppOperations.signingOptions(for: app, updating: baseline)
         if let signingChoice {
             guard AppOperations.isAllowed(app) else { return }
@@ -320,6 +366,15 @@ final class AutoSignManager: ObservableObject {
 	private func _process(_ job: Job) async {
 		guard let app = _resolveApp(uuid: job.appUUID), AppOperations.isAllowed(app), !suppressedJobs.contains(job.id) else { return }
 
+        if let update = job.update {
+            guard let baseline = _resolveApp(uuid: update.baselineUUID) as? Signed,
+                  UpdateSigningIdentity(baseline) == update.identity,
+                  !job.installOnly || (app as? Signed).map({ update.identity.canInstall($0, over: baseline) }) == true else {
+                stopUpdate(for: job.appIdentifier, name: job.appName)
+                return
+            }
+        }
+
 		if job.installOnly {
 			if let signed = app as? Signed {
 				await _attemptSilentInstall(signed)
@@ -335,7 +390,12 @@ final class AutoSignManager: ObservableObject {
             currentPhase = "正在申请个人签名"
             do {
                 let signed = try await PersonalSigning.shared.sign(app, options: options, explicit: job.personal,
-                                                                  interactive: job.interactive, identity: personalIdentity)
+                                                                  interactive: job.interactive, identity: personalIdentity,
+                                                                  fingerprint: job.update?.identity.fingerprint)
+                if let update = job.update, UpdateSigningIdentity(signed) != update.identity {
+                    stopUpdate(for: job.appIdentifier, name: job.appName)
+                    return
+                }
                 if !app.isSigned { SigningChoiceMemory.clear(for: job.appUUID) }
                 guard !suppressedJobs.contains(job.id), AppOperations.isAllowed(signed) else { return }
                 if let uuid = signed.uuid {
@@ -368,7 +428,7 @@ final class AutoSignManager: ObservableObject {
         }
 		if let error = AppOperations.signingError(for: app, certificate: certificate, targetIdentifier: options.appIdentifier) {
 			lastErrorMessage = error
-			if let id = app.identifier { installErrors[id] = error }
+			if let id = job.appIdentifier ?? app.identifier { installErrors[id] = error }
 			return
 		}
 		currentPhase = "正在签名"
@@ -384,6 +444,7 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 
+        let previousOutput = SourceAccessManager.shared.signedResults[job.appUUID]
 		var signingError: Error?
 		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
 			FR.signPackageFile(app, using: options, icon: nil, certificate: certificate) { error in
@@ -394,7 +455,7 @@ final class AutoSignManager: ObservableObject {
 
 		if let signingError {
 			lastErrorMessage = signingError.localizedDescription
-            if let id = app.identifier { installErrors[id] = signingError.localizedDescription }
+            if let id = job.appIdentifier ?? app.identifier { installErrors[id] = signingError.localizedDescription }
             if job.reason == .renewal {
                 let ids = UserDefaults.standard.stringArray(forKey: "SignOs.renewedUUIDs") ?? []
                 UserDefaults.standard.set(ids.filter { $0 != job.appUUID }, forKey: "SignOs.renewedUUIDs")
@@ -421,10 +482,22 @@ final class AutoSignManager: ObservableObject {
 		guard AppOperations.isAllowed(app), !suppressedJobs.contains(job.id) else { return }
 		guard let identifier = options.appIdentifier ?? job.appIdentifier ?? app.identifier else { return }
 
-		guard let newest = AppOperations.signedResult(for: app) ?? _signedApps().filter({ $0.identifier == identifier }).max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) else {
-			lastErrorMessage = .localized("Signing did not produce a new app entry.")
-			return
-		}
+        let newest: Signed
+        if let update = job.update {
+            guard let output = SourceAccessManager.shared.signedResults[job.appUUID], output != previousOutput,
+                  let signed = _resolveApp(uuid: output) as? Signed,
+                  UpdateSigningIdentity(signed) == update.identity else {
+                stopUpdate(for: identifier, name: job.appName, message: "无法确认本次签名结果与原应用身份一致，已停止安装。")
+                return
+            }
+            newest = signed
+        } else if let signed = AppOperations.signedResult(for: app) ?? _signedApps().filter({ $0.identifier == identifier })
+            .max(by: { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }) {
+            newest = signed
+        } else {
+            lastErrorMessage = .localized("Signing did not produce a new app entry.")
+            return
+        }
         if !app.isSigned { SigningChoiceMemory.clear(for: job.appUUID) }
 
         let signedApps = _signedApps().filter { $0.identifier == newest.identifier }

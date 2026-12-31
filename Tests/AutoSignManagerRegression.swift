@@ -54,7 +54,7 @@ struct Metadata { let sourceVersionID: String }
     func sourceMetadata(for uuid: String) -> Metadata? { metadata[uuid] }
     func finishInstallCleanup(for app: AppInfoPresentable) { cleaned.append(app.uuid!) }
     func protectPackagesAwaitingInstallation(for app: AppInfoPresentable) { protected.append(app.uuid!) }
-    func getCertificate(from app: AppInfoPresentable) -> CertificatePair? { nil }
+    func getCertificate(from app: AppInfoPresentable) -> CertificatePair? { AppOperations.baselineCertificates[app.uuid ?? ""] }
     func getAllCertificates() -> [CertificatePair] { [] }
     func getCertificate(for index: Int) -> CertificatePair? { nil }
 }
@@ -78,7 +78,8 @@ struct Options { enum SigningOption { case `default`, adhoc }; var signingOption
         return CertificatePair()
     }
     static func sourceCertificate(uuid: String) -> CertificatePair? {
-        availableSourceCertificate.flatMap { $0.uuid == uuid ? $0 : nil }
+        (Array(baselineCertificates.values) + [availableSourceCertificate].compactMap { $0 })
+            .first { $0.uuid == uuid && !$0.revoked && ($0.expiration ?? .distantFuture) > Date() }
     }
     static func directImportBaseline(for app: AppInfoPresentable) -> (any AppInfoPresentable)? {
         guard let id = app.identifier else { return nil }
@@ -147,13 +148,20 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
     var automatic = false
     var selectedIdentity: SourceSigningChoice.PersonalIdentity?
     var receivedIdentity: SourceSigningChoice.PersonalIdentity?
+    var owners: [String: (SourceSigningChoice.PersonalIdentity, Data)] = [:]
+    var receivedFingerprint: Data?
+    func updateIdentity(for app: Signed) -> (SourceSigningChoice.PersonalIdentity, Data)? {
+        owners[app.uuid!]
+    }
+    func hasValidPackage(_ uuid: String?) -> Bool { owners[uuid ?? ""] != nil }
     var lastAppIdentifier: String?
     var nextSignedResult: Signed?
     var personalSignCalls = 0
     var lastInteractive = false
     func usesAccount(_ id: String) -> Bool { automatic }
     func sign(_ app: AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool,
-              identity: SourceSigningChoice.PersonalIdentity? = nil) async throws -> Signed {
+              identity: SourceSigningChoice.PersonalIdentity? = nil, fingerprint: Data? = nil) async throws -> Signed {
+        receivedFingerprint = fingerprint
         precondition(interactive, "Interactive signing must supply interactive == true")
         personalSignCalls += 1
         lastInteractive = interactive
@@ -165,7 +173,7 @@ final class InstallerStatusViewModel { enum Status { case none, completed, broke
         }
         throw NSError(domain: "fixture.personal", code: 1)
     }
-    func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" || uuid == "personal-rp" }
+    func requiresDirect(_ uuid: String?) -> Bool { uuid == "personal" || uuid == "personal-rp" || owners[uuid ?? ""] != nil }
     func installsViaRemotePairing(for method: Int) -> Bool { method == 1 }
     func installed(_ app: AppInfoPresentable) { confirmed.append(app.uuid!) }
     var confirmed: [String] = []
@@ -475,6 +483,8 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         // Existing local signed package (personal signing): does NOT prompt and reuses personal signing interactively.
         let existingPersonalApp = signed("existing-personal-signed", identifier: "fixture.direct.personal")
         AppOperations.directBaselines["fixture.direct.personal"] = existingPersonalApp
+        let digest = Data(repeating: 7, count: 32)
+        PersonalSigning.shared.owners[existingPersonalApp.uuid!] = (chosenAccount, digest)
         let directPersonalUpdate = Imported(context: Storage.shared.context)
         directPersonalUpdate.uuid = "direct-personal-update"; directPersonalUpdate.identifier = "fixture.direct.personal"; directPersonalUpdate.name = "Direct Personal"
         OptionsManager.shared.options.signingOption = .default
@@ -485,8 +495,85 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         precondition(manager.pendingSigningChoices.isEmpty, "Existing local personal signed package must not prompt")
         try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
         precondition(PersonalSigning.shared.personalSignCalls == personalCallsBefore + 1
-            && PersonalSigning.shared.receivedIdentity == nil
+            && PersonalSigning.shared.receivedIdentity == chosenAccount
             && PersonalSigning.shared.lastInteractive)
+
+        // Both copies exist. The original ID preference and the current account have changed.
+        let original = "fixture.lab", custom = "fixture.lab-yzt"
+        let old = signed("lab-personal", identifier: custom)
+        old.originalIdentifier = original
+        let other = signed("lab-distribution", identifier: original)
+        AppOperations.baselineCertificates[other.uuid!] = certificate
+        let personalSigner = PersonalSigning.shared
+        personalSigner.owners[old.uuid!] = (chosenAccount, digest)
+        personalSigner.selectedIdentity = .init(email: "another@example.invalid", team: "OTHER")
+        personalSigner.automatic = false
+        preferences.save(original, for: original)
+        let incoming = Imported(context: Storage.shared.context)
+        incoming.uuid = "lab-import"; incoming.identifier = original
+        let beforeUpdate = FR.signCalls
+        let installedBefore = ArchiveHandler.entered.count
+        OptionsManager.shared.options.signingOption = .adhoc
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: old.uuid!, force: true)
+        precondition(manager.queue.first?.options?.signingOption == .default)
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(personalSigner.lastAppIdentifier == custom && personalSigner.receivedIdentity == chosenAccount)
+        precondition(personalSigner.receivedFingerprint == digest && manager.installErrors[custom] != nil)
+        precondition(FR.signCalls == beforeUpdate && ArchiveHandler.entered.count == installedBefore)
+
+        // Retry from cache must re-sign the other copy for the original personal identity.
+        let output = signed("updated-lab", identifier: custom)
+        personalSigner.owners[output.uuid!] = (chosenAccount, digest)
+        personalSigner.nextSignedResult = output
+        manager.enqueueUpdate(app: other, baseline: old, expectedChoice: .personal(chosenAccount), force: true, interactive: true)
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        precondition(ArchiveHandler.entered.last == output.uuid && FR.signCalls == beforeUpdate)
+        precondition(manager.installErrors[custom] == nil && preferences.identifier(for: original) == original)
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        let calls = personalSigner.personalSignCalls
+        manager.enqueueUpdate(app: output, baseline: old, expectedChoice: .personal(chosenAccount), force: true, interactive: true)
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        precondition(ArchiveHandler.entered.last == output.uuid && personalSigner.personalSignCalls == calls)
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+
+        // Mismatched download, deleted baseline, missing owner and removed certificate all stop.
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: old.uuid!, force: true, signingChoice: .localCertificate("chosen"))
+        precondition(manager.installErrors[custom] != nil && manager.queue.isEmpty)
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: "missing", force: true)
+        precondition(manager.installErrors[original] != nil && manager.queue.isEmpty)
+        personalSigner.owners.removeValue(forKey: old.uuid!)
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: old.uuid!, force: true)
+        precondition(manager.queue.isEmpty && FR.signCalls == beforeUpdate)
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: other.uuid!, force: true)
+        precondition(manager.queue.first?.signingChoice == .localCertificate(certificate.uuid))
+        certificate.revoked = true
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(manager.installErrors[original] != nil && FR.signCalls == beforeUpdate)
+        certificate.revoked = false
+        preferences.save(custom, for: original)
+        personalSigner.automatic = true
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: other.uuid!, force: true)
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.lastOptions?.appIdentifier == original && FR.lastCertificate === certificate)
+        let beforeMismatch = ArchiveHandler.entered.count
+        SourceAccessManager.shared.signedResults[incoming.uuid!] = output.uuid!
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+        precondition(ArchiveHandler.entered.count == beforeMismatch && manager.installErrors[original] != nil)
+
+        manager.enqueueImported(uuid: incoming.uuid!, targetAppUUID: other.uuid!, force: true)
+        try await waitUntil { FR.completion != nil }
+        let localOutput = signed("lab-new-distribution", identifier: original)
+        AppOperations.baselineCertificates[localOutput.uuid!] = certificate
+        SourceAccessManager.shared.signedResults[incoming.uuid!] = localOutput.uuid!
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        precondition(ArchiveHandler.entered.last == localOutput.uuid && manager.installErrors[original] == nil)
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        OptionsManager.shared.options.signingOption = .default
 
         // Personal signing failure -> change Bundle ID -> manual continue must reuse personal signing, never fall back to local certificate.
         PersonalSigning.shared.automatic = false
@@ -539,7 +626,7 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         precondition(manager.installErrors[unremembered.identifier!] != nil && manager.queue.isEmpty)
         manager.clearInstallError(for: unremembered.identifier)
 
-        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, direct import signing choice / baseline reuse, and retry signing choice preservation")
+        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, direct import signing choice / baseline reuse, pinned update ID, account, certificate, cache and exact output, and retry signing choice preservation")
         fflush(stdout)
     }
 }

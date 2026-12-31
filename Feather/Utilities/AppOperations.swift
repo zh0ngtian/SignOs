@@ -271,56 +271,55 @@ enum AppOperations {
         guard SourcePolicy.isEnabled(url: update.sourceURL, identifier: origin.sourceRepositoryIdentifier),
             !SourcePolicy.isSubscriptionDeleted(url: update.sourceURL, identifier: origin.sourceRepositoryIdentifier, appIdentifier: origin.sourceAppIdentifier) else { return false }
         let apps = packages()
-        let baseline = apps.first { $0.uuid == update.localUUID } ?? installed(for: update.managedIdentifier ?? update.bundleIdentifier)
-        if !allowReplacement, let baseline {
+        let signer = AutoSignManager.shared
+        guard let baseline = apps.first(where: { $0.uuid == update.localUUID }) else {
+            signer.stopUpdate(for: update.managedIdentifier ?? update.bundleIdentifier, name: update.appName,
+                              message: "找不到原应用包，已停止更新。请重新检查更新。")
+            return false
+        }
+        if !allowReplacement {
             let version = Storage.shared.sourceMetadata(for: baseline)?.sourceAppVersion ?? baseline.version ?? ""
             guard AppVersion.compare(update.remoteVersion, version) == .orderedDescending else { return false }
         }
         if let job = AutoSignManager.shared.currentJob,
             Storage.shared.sourceMetadata(for: job.appUUID)?.sourceVersionID == origin.sourceVersionID { return false }
-        if DownloadManager.shared.downloads.contains(where: { $0.sourceProvenance?.sourceVersionID == origin.sourceVersionID && $0.targetAppUUID == baseline?.uuid }) { return false }
-        let options = baseline.map { signingOptions(for: $0) }
-        let targetIdentifier = options?.appIdentifier ?? update.bundleIdentifier
+        if DownloadManager.shared.downloads.contains(where: { $0.sourceProvenance?.sourceVersionID == origin.sourceVersionID && $0.targetAppUUID == baseline.uuid }) { return false }
+        let signed = baseline as? Signed
+        let identity = signed.flatMap { UpdateSigningIdentity($0) }
+        if signed != nil && identity == nil {
+            signer.stopUpdate(for: baseline.identifier, name: update.appName)
+            return false
+        }
+        let targetIdentifier = AppInventory.groupIdentifier(for: baseline)
         if AutoSignManager.shared.currentJob?.appIdentifier == targetIdentifier ||
             SourceAccessManager.shared.hasActiveApplication(targetIdentifier) ||
             DownloadManager.shared.downloads.contains(where: { $0.targetAppUUID == update.localUUID || $0.sourceProvenance.map { SourceSubscriptionIdentity.bundleIdentifier(from: $0.sourceAppIdentifier) == update.bundleIdentifier } == true }) {
             deferredUpdates[targetIdentifier] = (update, automatic, allowReplacement, downloadID)
             return false
         }
-        let target = baseline.flatMap { certificate(for: $0, targetIdentifier: targetIdentifier) }
         func isPackageAvailable(_ app: any AppInfoPresentable) -> Bool {
             guard let directory = Storage.shared.getAppDirectory(for: app) else { return false }
             return FileManager.default.fileExists(atPath: directory.appendingPathComponent("Info.plist").path)
         }
         let cached = UpdateManager.shared.downloadedApp(for: update, among: apps, signedIdentifier: targetIdentifier,
             isPackageAvailable: isPackageAvailable) ?? apps.first {
-                $0.isSigned && originalIdentifier(for: $0) == options?.originalIdentifier &&
+                $0.isSigned && originalIdentifier(for: $0) == originalIdentifier(for: baseline) &&
                 matchesSourcePackage($0, provenance: origin) && isPackageAvailable($0)
             }
         if let cached {
-            let canReuseSigned: Bool
-            if let signed = cached as? Signed, signed.identifier == targetIdentifier,
-               (signed.date ?? .distantPast) >= (baseline?.date ?? .distantPast) {
-                if PersonalSigning.shared.requiresDirect(signed.uuid) {
-                    canReuseSigned = PersonalSigning.shared.hasValidPackage(signed.uuid)
-                } else {
-                    canReuseSigned = signed.certificate != nil
-                        && signed.certificate?.uuid == target?.uuid
-                        && signed.certificate.map(isValid) == true
-                }
+            if let signed {
+                signer.enqueueUpdate(app: cached, baseline: signed, expectedChoice: identity?.choice,
+                                     force: !automatic, interactive: !automatic)
             } else {
-                canReuseSigned = false
-            }
-            if canReuseSigned, let signed = cached as? Signed {
-                AutoSignManager.shared.enqueueInstall(app: signed, interactive: !automatic)
-            } else {
-                let signingOptions = signingOptions(for: cached, updating: baseline)
-                AutoSignManager.shared.enqueue(app: cached, reason: .autoUpdate, certificate: target, options: signingOptions, force: !automatic)
+                let target = certificate(for: baseline, targetIdentifier: targetIdentifier)
+                signer.enqueue(app: cached, reason: .autoUpdate, certificate: target,
+                               options: signingOptions(for: cached, updating: baseline), force: !automatic)
             }
             return true
         }
         let id = downloadID ?? "\(automatic ? SignOsAuto.downloadPrefix : "SignOsManualUpdate")_\(update.localUUID)"
-        _ = DownloadManager.shared.startDownload(from: update.downloadURL, id: id, sourceProvenance: origin, targetAppUUID: baseline?.uuid ?? update.localUUID)
+        _ = DownloadManager.shared.startDownload(from: update.downloadURL, id: id, sourceProvenance: origin, targetAppUUID: update.localUUID,
+                                                 signingChoice: identity?.choice)
         return true
     }
 }
