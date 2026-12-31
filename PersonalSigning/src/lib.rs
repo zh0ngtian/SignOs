@@ -230,7 +230,12 @@ async fn account(q: &Value, vault: Vault, prompt: Prompt) -> Result<Value, Repor
         dev.ensure_device_registered(team, "SignOs", field(q, "udid")?, None)
             .await
             .context(Message("注册设备失败，请检查设备配额"))?;
-        let cert = certificate::prepare(&mut dev, team, email, &vault).await?;
+        let cert = if q.get("certificateSHA256").is_some() {
+            let fingerprint = BASE64_STANDARD.decode(field(q, "certificateSHA256")?)?;
+            certificate::existing(&mut dev, team, email, &vault, &fingerprint).await?
+        } else {
+            certificate::prepare(&mut dev, team, email, &vault).await?
+        };
         result["certificate"] = json!(BASE64_STANDARD.encode(cert.certificate.to_der()?));
         result["p12"] = json!(
             BASE64_STANDARD.encode(

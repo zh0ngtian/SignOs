@@ -157,7 +157,8 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		let isDirectImport = _sourceProvenance == nil && _download?.targetAppUUID == nil && _download?.signingChoice == nil && !isAutoUpdateDownload
 		await MainActor.run {
 			if isAutoUpdateDownload {
-				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID)
+				AutoSignManager.shared.enqueueImported(uuid: _uuid, targetAppUUID: _download?.targetAppUUID,
+                                                         signingChoice: _download?.signingChoice)
 			} else {
 				AutoSignManager.shared.enqueueImported(
 					uuid: _uuid,

@@ -246,27 +246,27 @@ final class PersonalSigning: ObservableObject {
 
     private func material(
         _ id: String, name: String, email: String, team: String,
-        link: DeviceConnection
+        link: DeviceConnection, fingerprint: Data? = nil
     ) async throws -> PersonalMaterial {
         let secret = UUID().uuidString
-        let reply = try await PersonalBridge.request(
-            "prepare",
-            [
-                "email": email, "team": team, "bundle": id, "name": name, "udid": link.udid, "passphrase": secret,
-            ])
+        var fields = ["email": email, "team": team, "bundle": id, "name": name, "udid": link.udid, "passphrase": secret]
+        fields["certificateSHA256"] = fingerprint?.base64EncodedString()
+        let reply = try await PersonalBridge.request("prepare", fields)
         guard let raw = reply.profile, let p12 = reply.p12, let profile = PersonalProfile(raw),
             let certificate = reply.certificate, profile.certificates.contains(certificate),
             profile.matches(team: team, bundle: id, device: link.udid), profile.expiry > Date()
         else {
             throw PersonalFailure("描述文件无效或不包含当前设备")
         }
+        let digest = Data(SHA256.hash(data: certificate))
+        if let fingerprint, digest != fingerprint { throw PersonalFailure("开发证书与原应用不一致，已停止更新。") }
         return PersonalMaterial(
-            bundle: id, profile: raw, p12: p12, password: secret, fingerprint: Data(SHA256.hash(data: certificate)),
+            bundle: id, profile: raw, p12: p12, password: secret, fingerprint: digest,
             identity: profile)
     }
 
     func sign(_ app: any AppInfoPresentable, options: Options, explicit: Bool, interactive: Bool,
-              identity: SourceSigningChoice.PersonalIdentity? = nil) async throws -> Signed
+              identity: SourceSigningChoice.PersonalIdentity? = nil, fingerprint: Data? = nil) async throws -> Signed
     {
         guard !busy else { throw PersonalFailure("个人签名正在处理，请稍后重试") }
         busy = true
@@ -309,7 +309,7 @@ final class PersonalSigning: ObservableObject {
         if device.installed == true, device.grants?["application-identifier"] as? String != teamID + "." + id {
             throw PersonalFailure("设备上已有不同签名身份，无法覆盖")
         }
-        let keys = try await material(id, name: app.name ?? id, email: email, team: teamID, link: link)
+        let keys = try await material(id, name: app.name ?? id, email: email, team: teamID, link: link, fingerprint: fingerprint)
         if let ent = device.grants, !keys.identity.permits(ent) { throw PersonalFailure("新描述文件未覆盖原应用授权") }
         if let old = AppOperations.installed(for: id), let previous = AppOperations.currentIdentity(for: old) {
             let identity = SigningIdentity(
@@ -348,6 +348,14 @@ final class PersonalSigning: ObservableObject {
     }
 
     func requiresDirect(_ uuid: String?) -> Bool { owner(uuid) != nil }
+
+    func updateIdentity(for app: Signed) -> (SourceSigningChoice.PersonalIdentity, Data)? {
+        guard let record = owner(app.uuid), record.package == app.uuid, record.id == app.identifier,
+              let fingerprint = record.fingerprint, fingerprint.count == 32,
+              accounts.contains(where: { $0.id == record.email && $0.teams.contains { $0.id == record.team } })
+        else { return nil }
+        return (.init(email: record.email, team: record.team), fingerprint)
+    }
 
     func hasValidPackage(_ uuid: String?) -> Bool {
         guard let record = owner(uuid) else { return false }

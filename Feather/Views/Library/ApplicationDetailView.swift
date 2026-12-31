@@ -43,8 +43,8 @@ struct ApplicationDetailView: View {
     private var alternatives: [AppUpdate] { updates.candidates[currentIdentifier] ?? [] }
     private var activeDownload: Download? {
         downloads.downloads.first { download in
-            packages.contains { $0.uuid == download.targetAppUUID } ||
-            download.sourceProvenance.map {
+            if let target = download.targetAppUUID { return packages.contains { $0.uuid == target } }
+            return download.sourceProvenance.map {
                 AppBundleIdentifierPreferences.shared.identifier(for: SourceSubscriptionIdentity.bundleIdentifier(from: $0.sourceAppIdentifier)) == currentIdentifier
             } == true
         }

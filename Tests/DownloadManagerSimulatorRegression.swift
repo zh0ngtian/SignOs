@@ -78,7 +78,7 @@ struct DownloadManagerSimulatorRegression {
 
         if mode == "prepare-kill" {
             let download = manager.startDownload(from: base.appendingPathComponent("restart.ipa"), id: "restart",
-                sourceProvenance: SourceAppProvenance(), signingChoice: signingChoice)
+                sourceProvenance: SourceAppProvenance(), targetAppUUID: "custom-baseline", signingChoice: signingChoice)
             try await wait("bytes before forced termination") { download.bytesDownloaded > 262144 }
             print("READY_TO_TERMINATE")
             fflush(nil)
@@ -91,6 +91,7 @@ struct DownloadManagerSimulatorRegression {
             let before = try JSONSerialization.jsonObject(with: await get("/stats", base: base)) as! [String: Any]
             guard let restored = manager.getDownload(by: "restart") else { preconditionFailure("Checkpoint was not restored") }
             precondition(restored.state == .paused && restored.bytesDownloaded > 0 && restored.bytesDownloaded < size)
+            precondition(restored.targetAppUUID == "custom-baseline")
             precondition(restored.sourceProvenance?.sourceVersionID == "fixture|1" && restored.signingChoice == signingChoice)
             try await Task.sleep(for: .milliseconds(250))
             let after = try JSONSerialization.jsonObject(with: await get("/stats", base: base)) as! [String: Any]
@@ -100,9 +101,10 @@ struct DownloadManagerSimulatorRegression {
             try await wait("resumed import") { FR.receipts["restart"] != nil }
             precondition(FR.receipts["restart"]!.bytes == size && FR.receipts["restart"]!.sha256 == sha)
             precondition(FR.receipts["restart"]!.provenance?.sourceVersionID == "fixture|1")
+            precondition(FR.receipts["restart"]!.target == "custom-baseline")
             precondition(FR.receipts["restart"]!.signingChoice == signingChoice)
             let repeated = manager.startDownload(from: restored.url, id: "duplicate", sourceProvenance: SourceAppProvenance(),
-                                                 signingChoice: .localCertificate("other"))
+                                                 targetAppUUID: "custom-baseline", signingChoice: .localCertificate("other"))
             precondition(repeated === restored && FR.counts["restart"] == 1)
             precondition(repeated.signingChoice == signingChoice)
             FR.finish("restart")
