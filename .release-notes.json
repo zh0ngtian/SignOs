@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "485e4eb5-ebcc-43f4-a2d2-524a9e864e95",
+  "batchId": "f0d7d211-3e98-4a0d-abdf-eda25aa25f38",
   "language": "zh-Hans",
-  "version": "1.1.47",
-  "buildNumber": "69",
+  "version": "1.1.48",
+  "buildNumber": "70",
   "tasks": [
     {
-      "id": "signos-signing-choice-fixes-f32fc58-20261230",
-      "sha": "f32fc5875f3777b057bca33cb7c8548f1c81ba71",
+      "id": "signos-preserve-update-identity-20261231",
+      "sha": "52a8b424965c5a40e95483b6866007fab9609a56",
       "changes": [
-        "修复个人签名失败并修改本机 Bundle ID 后，继续点击「签名并安装 / Install / Sign & Install」时静默回退到本地导入证书的问题；未签名包失败重试将沿用上次显式选择的签名方式，无记录且存在多种方式时弹出选择",
-        "修复软件源未签名包被误判为已有签名基线、长按历史版本绕过签名方式选择，以及暂停下载后切换签名方式复用下载时忽略新选择的问题",
-        "修复软件源更新命中本地缓存时对过期个人签名包的误放行，弹窗明确标示 Apple 团队或本地证书名称，并在修改 Bundle ID 后清理过期错误提示与更新 Apple 9401 指引"
+        "修复更新自定义 Bundle ID 的应用时可能改用原始标识、额外安装一份应用的问题。",
+        "更新沿用原 Apple 账号、团队和开发证书或原本地证书。原签名身份不可用时停止更新并提示原因。",
+        "修复同源多个副本可能同时显示下载进度的问题，恢复下载和复用缓存时核对更新目标，避免安装错包。"
       ]
     }
   ]
