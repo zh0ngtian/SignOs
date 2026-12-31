@@ -42,6 +42,7 @@ final class SourcesViewModel: ObservableObject {
             self.sourceRefreshIssues = []
             // Do not let an older browsing fetch overwrite the manual refresh.
             self._revision += 1
+            let revision = self._revision
             let sources = Storage.shared.getSources().filter { !$0.isDeleted }
             let enabled = sources.filter { SourcePolicy.isEnabled(url: $0.sourceURL, identifier: $0.identifier) }
             do {
@@ -49,13 +50,35 @@ final class SourcesViewModel: ObservableObject {
             } catch {
                 self.sourceRefreshIssues = [error.localizedDescription]
             }
-            for source in sources where !source.isDeleted && source.managedObjectContext != nil {
-                do {
-                    try await self.refreshSource(source)
-                } catch {
-                    self.sourceRefreshIssues.append("\(source.name ?? .localized("Source")): \(error.localizedDescription)")
+            let activeSources = sources.filter { !$0.isDeleted && $0.managedObjectContext != nil }
+            let snapshots: [(index: Int, name: String, url: URL?)] = activeSources.enumerated().map {
+                ($0.offset, $0.element.name ?? .localized("Source"), $0.element.sourceURL)
+            }
+            let fetched = await Self._fetchRepositoriesConcurrently(snapshots, maxConcurrency: 6)
+            guard self._revision == revision else { return }
+            var dates = UserDefaults.standard.dictionary(forKey: "SignOs.sourceRefreshDates") as? [String: Date] ?? [:]
+            var didUpdateIcon = false
+            for (index, outcome) in fetched {
+                let source = activeSources[index]
+                guard !source.isDeleted, source.managedObjectContext != nil else { continue }
+                switch outcome {
+                case .success(let (repository, authInvalid)):
+                    if authInvalid {
+                        let notice = CloudSourceAuth.invalidAuthMessage(for: source.name ?? source.sourceURL?.host)
+                        if !self.sourceRefreshIssues.contains(notice) { self.sourceRefreshIssues.append(notice) }
+                    }
+                    if source.iconURL != repository.currentIconURL {
+                        source.iconURL = repository.currentIconURL
+                        didUpdateIcon = true
+                    }
+                    dates[source.identifier ?? ""] = Date()
+                    self.sources[source] = repository
+                case .failure(let error):
+                    self.sourceRefreshIssues.append("\(snapshots[index].name): \(error.localizedDescription)")
                 }
             }
+            UserDefaults.standard.set(dates, forKey: "SignOs.sourceRefreshDates")
+            if didUpdateIcon { Storage.shared.saveContext() }
         }
         _synchronizationTask = task
         await task.value
@@ -87,6 +110,24 @@ final class SourcesViewModel: ObservableObject {
     func refreshSource(_ source: AltSource) async throws {
         guard let url = source.sourceURL else { throw URLError(.badURL) }
         let revision = _revision
+        let (repository, authInvalid) = try await Self._fetchRepository(from: url)
+        try Task.checkCancellation()
+        guard _revision == revision, !source.isDeleted, source.managedObjectContext != nil else { return }
+        if authInvalid {
+            let notice = CloudSourceAuth.invalidAuthMessage(for: source.name ?? url.host)
+            if !sourceRefreshIssues.contains(notice) { sourceRefreshIssues.append(notice) }
+        }
+        if source.iconURL != repository.currentIconURL {
+            source.iconURL = repository.currentIconURL
+            Storage.shared.saveContext()
+        }
+        var dates = UserDefaults.standard.dictionary(forKey: "SignOs.sourceRefreshDates") as? [String: Date] ?? [:]
+        dates[source.identifier ?? ""] = Date()
+        UserDefaults.standard.set(dates, forKey: "SignOs.sourceRefreshDates")
+        sources[source] = repository
+    }
+
+    nonisolated private static func _fetchRepository(from url: URL) async throws -> (ASRepository, Bool) {
         let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
         let (data, response) = try await URLSession.shared.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -94,18 +135,37 @@ final class SourcesViewModel: ObservableObject {
         if authInvalid { CloudSourceAuth.markAuthInvalid(for: url) }
         else { CloudSourceAuth.clearAuthInvalid(for: url) }
         let repository = try JSONDecoder().decode(ASRepository.self, from: data)
-        try Task.checkCancellation()
-        guard _revision == revision, !source.isDeleted, source.managedObjectContext != nil else { return }
-        if authInvalid {
-            let notice = CloudSourceAuth.invalidAuthMessage(for: source.name ?? url.host)
-            if !sourceRefreshIssues.contains(notice) { sourceRefreshIssues.append(notice) }
+        return (repository, authInvalid)
+    }
+
+    nonisolated private static func _fetchRepositoriesConcurrently(
+        _ snapshots: [(index: Int, name: String, url: URL?)],
+        maxConcurrency: Int
+    ) async -> [(Int, Result<(ASRepository, Bool), Error>)] {
+        guard !snapshots.isEmpty else { return [] }
+        return await withTaskGroup(of: (Int, Result<(ASRepository, Bool), Error>).self) { group in
+            var iterator = snapshots.makeIterator()
+            func enqueue(_ item: (index: Int, name: String, url: URL?)) {
+                group.addTask {
+                    guard let url = item.url else { return (item.index, .failure(URLError(.badURL))) }
+                    do {
+                        return (item.index, .success(try await _fetchRepository(from: url)))
+                    } catch {
+                        return (item.index, .failure(error))
+                    }
+                }
+            }
+            for _ in 0..<min(maxConcurrency, snapshots.count) {
+                if let next = iterator.next() { enqueue(next) }
+            }
+            var results: [(Int, Result<(ASRepository, Bool), Error>)] = []
+            results.reserveCapacity(snapshots.count)
+            while let result = await group.next() {
+                results.append(result)
+                if let next = iterator.next() { enqueue(next) }
+            }
+            return results.sorted { $0.0 < $1.0 }
         }
-        source.iconURL = repository.currentIconURL
-        Storage.shared.saveContext()
-        var dates = UserDefaults.standard.dictionary(forKey: "SignOs.sourceRefreshDates") as? [String: Date] ?? [:]
-        dates[source.identifier ?? ""] = Date()
-        UserDefaults.standard.set(dates, forKey: "SignOs.sourceRefreshDates")
-        sources[source] = repository
     }
 
 	func fetchSources(_ sources: FetchedResults<AltSource>, refresh: Bool = false, batchSize: Int = 4) async {

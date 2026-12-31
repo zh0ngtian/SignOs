@@ -394,12 +394,13 @@ struct UpdateManagerRegression {
         FixtureProtocol.waitForCancellation = true
         var checkingTask: Task<Bool, Never>?
         FixtureProtocol.onStart = { checkingTask?.cancel() }
-        checkingTask = Task { await manager.checkForUpdates(sources: [source, source], localApps: [local]) }
+        let queuedSources = Array(repeating: source, count: 8)
+        checkingTask = Task { await manager.checkForUpdates(sources: queuedSources, localApps: [local]) }
         let requestsBeforeCancellation = FixtureProtocol.requests.count
         let taskCompleted = await checkingTask!.value
         precondition(!taskCompleted && !manager.isChecking)
         precondition(manager.updates == pendingUpdates && manager.lastCheckedDate == retryDate)
-        precondition(FixtureProtocol.requests.count == requestsBeforeCancellation + 1, "Cancelled checks must stop before fetching subsequent sources")
+        precondition(FixtureProtocol.requests.count - requestsBeforeCancellation <= 6, "Cancelled checks must stop before fetching queued subsequent sources")
         precondition(!manager.checkIssues.contains { $0.contains(String.localized("linked repository is unavailable. Refresh or restore its source in Sources.")) })
         FixtureProtocol.onStart = nil
         FixtureProtocol.waitForCancellation = false
@@ -495,7 +496,9 @@ struct UpdateManagerRegression {
 
         let remoteStore = CloudSourceStore(session: URLSession(configuration: configuration))
         var catalogRequests = 0
-        var syncRequests = 0
+        var bulkSyncRequests = 0
+        var entrySyncRequests = 0
+        var serverSupportsForcedBulk = true
         func catalog(status: String, failed: Bool = false) -> Data {
             try! JSONSerialization.data(withJSONObject: [
                 "revision": 1, "settings": ["id": "yao", "identifier": officialID, "name": "Official", "description": "Fixture"],
@@ -509,9 +512,15 @@ struct UpdateManagerRegression {
         FixtureProtocol.response = { request in
             precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-token")
             precondition(request.cachePolicy == .reloadIgnoringLocalCacheData, "Synchronization must poll fresh catalog data")
+            if request.url!.path == "/api/sync" {
+                precondition(request.httpMethod == "POST")
+                bulkSyncRequests += 1
+                let payload = serverSupportsForcedBulk ? "{\"accepted\":true,\"forced\":true}" : "{\"accepted\":true}"
+                return (Data(payload.utf8), 202)
+            }
             if request.url!.path == "/api/entries/entry/sync" {
                 precondition(request.httpMethod == "POST")
-                syncRequests += 1
+                entrySyncRequests += 1
                 return (Data("{}".utf8), 202)
             }
             precondition(request.url!.path == "/api/catalog")
@@ -519,8 +528,27 @@ struct UpdateManagerRegression {
             return (catalog(status: catalogRequests == 2 ? "queued" : "succeeded"), 200)
         }
         let remoteIssues = try await remoteStore.synchronizeAndWait(address: "https://example.com", token: "fixture-token", expectedIdentifier: officialID)
-        precondition(remoteIssues.isEmpty && syncRequests == 1 && catalogRequests == 3 && !remoteStore.isBusy)
-        FixtureProtocol.response = { _ in (catalog(status: "failed", failed: true), 200) }
+        precondition(remoteIssues.isEmpty && bulkSyncRequests == 1 && entrySyncRequests == 0 && catalogRequests == 3 && !remoteStore.isBusy)
+
+        // Older workers that do not return `forced: true` fall back to concurrent per-entry sync.
+        serverSupportsForcedBulk = false
+        bulkSyncRequests = 0; entrySyncRequests = 0; catalogRequests = 0
+        let fallbackIssues = try await remoteStore.synchronizeAndWait(address: "https://example.com", token: "fixture-token", expectedIdentifier: officialID)
+        precondition(fallbackIssues.isEmpty && bulkSyncRequests == 1 && entrySyncRequests == 1 && catalogRequests == 3 && !remoteStore.isBusy)
+
+        // Delayed retries must not stall pull-to-refresh for 60 seconds; surface their error immediately.
+        serverSupportsForcedBulk = true
+        FixtureProtocol.response = { request in
+            if request.url!.path == "/api/sync" { return (Data("{\"accepted\":true,\"forced\":true}".utf8), 202) }
+            return (catalog(status: "retrying", failed: true), 200)
+        }
+        let retryingIssues = try await remoteStore.synchronizeAndWait(address: "https://example.com", token: "fixture-token", expectedIdentifier: officialID)
+        precondition(retryingIssues == ["新订阅: Upstream unavailable"] && !remoteStore.isBusy)
+
+        FixtureProtocol.response = { request in
+            if request.url!.path == "/api/sync" { return (Data("{\"accepted\":true,\"forced\":true}".utf8), 202) }
+            return (catalog(status: "failed", failed: true), 200)
+        }
         let failures = try await remoteStore.synchronizeAndWait(address: "https://example.com", token: "fixture-token", expectedIdentifier: officialID)
         precondition(failures == ["新订阅: Upstream unavailable"])
         let requestsBeforeMismatch = FixtureProtocol.requests.count
@@ -539,7 +567,7 @@ struct UpdateManagerRegression {
         }
         FixtureProtocol.error = nil
         FixtureProtocol.response = nil
-        checkpoint("remote synchronization waits for parsing, reports failures, rejects mismatched sources and propagates cancellation")
+        checkpoint("remote synchronization waits for parsing, uses forced bulk sync with legacy fallback, skips delayed retries, reports failures, rejects mismatched sources and propagates cancellation")
 
         print("UpdateManagerRegression passed: migrated legacy record, durable local version, variants, holds/skips, cancellation, HTTP/JSON failures, removed source and retry")
     }

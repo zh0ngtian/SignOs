@@ -173,44 +173,83 @@ final class UpdateManager: ObservableObject {
 		}
 	}
 	
+	private enum FeedFetchResult {
+		case success(ASRepository, authInvalid: Bool, label: String)
+		case missingURL(String)
+		case httpError(String, Int)
+		case failure(String, Error)
+	}
+
 	private func _fetchRepositories(from sources: [AltSource]) async throws -> (
 		repositories: [(AltSource, ASRepository)], issues: [String], failedSources: [AltSource]
 	) {
+		let enabledSources = sources.filter { SourcePolicy.isEnabled(url: $0.sourceURL, identifier: $0.identifier) }
+		let snapshots: [(index: Int, name: String?, url: URL?)] = enabledSources.enumerated().map {
+			($0.offset, $0.element.name, $0.element.sourceURL)
+		}
+		let session = self.session
+		let maxConcurrency = 6
+		let fetched: [(Int, FeedFetchResult)] = try await withThrowingTaskGroup(of: (Int, FeedFetchResult).self) { group in
+			var iterator = snapshots.makeIterator()
+			func enqueue(_ item: (index: Int, name: String?, url: URL?)) {
+				group.addTask {
+					try Task.checkCancellation()
+					guard let url = item.url else {
+						return (item.index, .missingURL(item.name ?? .localized("Source")))
+					}
+					let label = item.name ?? url.host ?? url.absoluteString
+					do {
+						let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
+						let (data, response) = try await session.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
+						guard let response = response as? HTTPURLResponse else {
+							throw URLError(.badServerResponse)
+						}
+						guard response.statusCode == 200 else {
+							return (item.index, .httpError(label, response.statusCode))
+						}
+						let authInvalid = CloudSourceAuth.isInvalidAuthResponse(response)
+						if authInvalid { CloudSourceAuth.markAuthInvalid(for: url) }
+						else { CloudSourceAuth.clearAuthInvalid(for: url) }
+						let repository = try JSONDecoder().decode(ASRepository.self, from: data)
+						return (item.index, .success(repository, authInvalid: authInvalid, label: item.name ?? url.host ?? url.absoluteString))
+					} catch {
+						if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+							throw CancellationError()
+						}
+						return (item.index, .failure(label, error))
+					}
+				}
+			}
+			for _ in 0..<min(maxConcurrency, snapshots.count) {
+				if let next = iterator.next() { enqueue(next) }
+			}
+			var results: [(Int, FeedFetchResult)] = []
+			results.reserveCapacity(snapshots.count)
+			while let result = try await group.next() {
+				results.append(result)
+				if !Task.isCancelled, let next = iterator.next() { enqueue(next) }
+			}
+			return results.sorted { $0.0 < $1.0 }
+		}
+
 		var repositories: [(AltSource, ASRepository)] = []
 		var issues: [String] = []
 		var failedSources: [AltSource] = []
-		
-		for source in sources where SourcePolicy.isEnabled(url: source.sourceURL, identifier: source.identifier) {
-			try Task.checkCancellation()
-			guard let url = source.sourceURL else {
-				issues.append("\(source.name ?? .localized("Source")): \(String.localized("source URL is missing."))")
-				continue
-			}
-			
-			do {
-				let request = CloudSourceAuth.authorizedRequest(for: url, kind: .feed)
-				let (data, response) = try await session.data(for: request, delegate: CloudSourceAuth.redirectDelegate)
-				guard let response = response as? HTTPURLResponse else {
-					throw URLError(.badServerResponse)
+		for (index, outcome) in fetched {
+			let source = enabledSources[index]
+			switch outcome {
+			case .success(let repository, let authInvalid, let label):
+				if authInvalid {
+					issues.append(CloudSourceAuth.invalidAuthMessage(for: label))
 				}
-				guard response.statusCode == 200 else {
-					issues.append("\(source.name ?? url.host ?? url.absoluteString): HTTP \(response.statusCode)")
-					failedSources.append(source)
-					continue
-				}
-				if CloudSourceAuth.isInvalidAuthResponse(response) {
-					CloudSourceAuth.markAuthInvalid(for: url)
-					issues.append(CloudSourceAuth.invalidAuthMessage(for: source.name ?? url.host))
-				} else {
-					CloudSourceAuth.clearAuthInvalid(for: url)
-				}
-				let repository = try JSONDecoder().decode(ASRepository.self, from: data)
 				repositories.append((source, repository))
-			} catch {
-				if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
-					throw CancellationError()
-				}
-				issues.append("\(source.name ?? url.host ?? url.absoluteString): \(error.localizedDescription)")
+			case .missingURL(let label):
+				issues.append("\(label): \(String.localized("source URL is missing."))")
+			case .httpError(let label, let statusCode):
+				issues.append("\(label): HTTP \(statusCode)")
+				failedSources.append(source)
+			case .failure(let label, let error):
+				issues.append("\(label): \(error.localizedDescription)")
 				failedSources.append(source)
 			}
 		}

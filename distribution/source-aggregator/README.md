@@ -99,7 +99,7 @@ SignOs 正式发布会在 GitHub Release 与固定 OTA 回验通过后，通过[
 | POST `/api/entries` | 创建订阅并排队解析 |
 | PATCH/DELETE `/api/entries/<id>` | 修改/删除订阅 |
 | POST `/api/entries/<id>/confirm` | 确认首次解析结果后公开 |
-| POST `/api/entries/<id>/sync`、`/api/sync` | 主动同步 |
+| POST `/api/entries/<id>/sync`、`/api/sync` | 主动同步（`/api/sync` 传入 `{"force": true}` 时保留 ETag 做条件重查并批量入队） |
 | PATCH `/api/settings` | 软件源名称、简介 |
 | GET `/api/export`、POST `/api/restore` | 配置及历史备份/恢复 |
 | POST `/api/token` | 轮换 Token |
@@ -121,4 +121,4 @@ PNG/CgBI 解压在预期扫描行长度之外保留 64 KiB 的有界缓冲余量
 
 独立 PNG 的 ZIP 压缩输入限制为 2 MiB、解压后 4 MiB；CAR 分别为 8 MiB、16 MiB。位图最大 2048×2048。IPA 主图标超过限额或所有候选编码均不支持时会明确失败。回归覆盖独立 PNG、CgBI、CAR 逻辑图标选择、分块 LZFSE、损坏输入、首次公开、HTTPS 图标路由、更新失败保留，以及不变 IPA 的图标补齐。
 
-任务每次 Alarm 处理一个 IPA，最多三次临时故障重试。订阅修改会使旧修订任务失效。首次失败不公开；更新失败保留旧版本。每个订阅最多保存当前版本和 20 个历史版本。暂停不会删除已发布数据。
+任务每次 Alarm 并发处理最多 6 个就绪同步任务（同仓库 Release 列表与可见性请求在内存去重复用），最多三次临时故障重试。订阅修改会使旧修订任务失效。首次失败不公开；更新失败保留旧版本。每个订阅最多保存当前版本和 20 个历史版本。暂停不会删除已发布数据。

@@ -115,6 +115,8 @@ struct CloudSourceEntry: Codable, Identifiable {
     var title: String { current?.metadata.name ?? config.repository ?? config.url ?? "新订阅" }
     var isPrivate: Bool { current?.isPrivate == true }
     var isWorking: Bool { ["queued", "parsing", "retrying"].contains(status) }
+    /// Actively executing or waiting for an immediate turn, excluding delayed retries.
+    var isActivelySyncing: Bool { ["queued", "parsing"].contains(status) }
     var statusText: String {
         if config.paused { return "已暂停自动同步" }
         switch status {

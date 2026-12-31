@@ -167,3 +167,101 @@ test('Durable catalog publishes only parsed apps, preserves old versions on fail
     assert.equal((await call('/api/catalog', 'GET', null, newToken)).status, 200);
   } finally { await mf.dispose(); }
 });
+
+test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, and runs entries concurrently', async () => {
+  const bytes = Buffer.from(fixtures.find(x => x.id === 'icon-png').base64, 'base64');
+  const token = 'concurrent-bulk-sync-token-at-least-32-chars';
+  const bundle = await build({
+    entryPoints: [new URL('../src/index.mjs', import.meta.url).pathname], bundle: true, write: false,
+    format: 'esm', platform: 'node', external: ['cloudflare:workers'], loader: { '.png': 'binary' },
+    plugins: [{ name: 'wasm', setup(b) { b.onResolve({ filter: /decoder\.wasm$/ }, () => ({ path: './decoder.wasm', external: true })); } }],
+  });
+  let githubRequests = 0;
+  let conditional304s = 0;
+  let activeProbes = 0;
+  let maxConcurrentProbes = 0;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modulesRoot: '/worker',
+    modules: [
+      { type: 'ESModule', path: '/worker/index.mjs', contents: bundle.outputFiles[0].text },
+      { type: 'CompiledWasm', path: '/worker/decoder.wasm', contents: readFileSync(new URL('../vendor/lzfse/decoder.wasm', import.meta.url)) },
+    ],
+    compatibilityDate: '2026-05-22', compatibilityFlags: ['nodejs_compat'],
+    durableObjects: { CATALOG: { className: 'Catalog', useSQLite: true } },
+    bindings: { ADMIN_TOKEN: token, SOURCE_ID: 'fast', SOURCE_NAME: 'Fast Source', SOURCE_IDENTIFIER: 'com.example.fast' },
+    outboundService: async request => {
+      const url = new URL(request.url);
+      if (url.hostname === 'api.github.com') {
+        githubRequests++;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        if (request.headers.get('If-None-Match') === '"v1-etag"') {
+          conditional304s++;
+          return new Response(null, { status: 304, headers: { ETag: '"v1-etag"' } });
+        }
+        return Response.json([
+          { id: 10, tag_name: 'a-v1.0.0', draft: false, prerelease: false, published_at: '2026-10-12T00:00:00Z', assets: [
+            { id: 1, name: 'AppA.ipa', size: bytes.length, browser_download_url: 'https://fixtures.example/AppA.ipa', updated_at: '2026-10-12T00:00:00Z' },
+          ] },
+          { id: 11, tag_name: 'b-v1.0.0', draft: false, prerelease: false, published_at: '2026-10-12T00:00:00Z', assets: [
+            { id: 2, name: 'AppB.ipa', size: bytes.length, browser_download_url: 'https://fixtures.example/AppB.ipa', updated_at: '2026-10-12T00:00:00Z' },
+          ] },
+        ], { headers: { ETag: '"v1-etag"' } });
+      }
+      if (request.method === 'HEAD') {
+        activeProbes++;
+        maxConcurrentProbes = Math.max(maxConcurrentProbes, activeProbes);
+        await new Promise(resolve => setTimeout(resolve, 40));
+        activeProbes--;
+        return new Response(null, { status: 200, headers: { 'Content-Length': String(bytes.length), ETag: '"fixture"' } });
+      }
+      const range = request.headers.get('Range'), suffix = /^bytes=-(\d+)$/.exec(range), exact = /^bytes=(\d+)-(\d+)$/.exec(range);
+      const start = suffix ? Math.max(0, bytes.length - Number(suffix[1])) : Number(exact[1]);
+      const end = suffix ? bytes.length - 1 : Number(exact[2]);
+      return new Response(bytes.subarray(start, end + 1), { status: 206, headers: { 'Content-Range': `bytes ${start}-${end}/${bytes.length}`, ETag: '"fixture"' } });
+    },
+  }));
+  const call = async (path, method = 'GET', body) => {
+    const response = await mf.dispatchFetch(`https://source.example${path}`, {
+      method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, data: await response.json() };
+  };
+  const waitAll = async (status) => {
+    for (let i = 0; i < 120; i++) {
+      const state = (await call('/api/catalog')).data;
+      if (state.entries.every(e => e.status === status)) return state;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    assert.fail(`entries did not all reach ${status}`);
+  };
+  try {
+    const configs = [
+      { kind: 'github', repository: 'owner/shared', tagPrefix: 'a-' },
+      { kind: 'github', repository: 'owner/shared', tagPrefix: 'b-' },
+      { kind: 'url', url: 'https://fixtures.example/Direct1.ipa' },
+      { kind: 'url', url: 'https://fixtures.example/Direct2.ipa' },
+      { kind: 'url', url: 'https://fixtures.example/Direct3.ipa' },
+    ];
+    for (const config of configs) {
+      const rev = (await call('/api/catalog')).data.revision;
+      const created = await call('/api/entries', 'POST', { revision: rev, config });
+      assert.equal(created.status, 201);
+    }
+    const ready = await waitAll('ready');
+    for (const entry of ready.entries) {
+      const rev = (await call('/api/catalog')).data.revision;
+      assert.equal((await call(`/api/entries/${entry.id}/confirm`, 'POST', { revision: rev })).status, 200);
+    }
+    githubRequests = 0;
+    conditional304s = 0;
+    maxConcurrentProbes = 0;
+    const bulk = await call('/api/sync', 'POST', { force: true });
+    assert.equal(bulk.status, 202);
+    assert.deepEqual(bulk.data, { accepted: true, forced: true });
+    await waitAll('succeeded');
+    assert.equal(githubRequests, 1, 'forced bulk sync coalesces both subscriptions for the shared GitHub repo into one request');
+    assert.equal(conditional304s, 1, 'forced bulk sync preserves ETag so unchanged repos hit 304');
+    assert.ok(maxConcurrentProbes >= 2, `expected concurrent URL HEAD probes, saw max ${maxConcurrentProbes}`);
+  } finally { await mf.dispose(); }
+});

@@ -178,9 +178,28 @@ struct SourceAppsView: View {
 		_isRefreshing = true
 		_refreshError = nil
 		defer { _isRefreshing = false }
-		for source in object where !source.isDeleted {
-			do { try await viewModel.refreshSource(source) }
-			catch { _refreshError = error.localizedDescription }
+		let active = object.filter { !$0.isDeleted }
+		if active.count <= 1 {
+			for source in active {
+				do { try await viewModel.refreshSource(source) }
+				catch { _refreshError = error.localizedDescription }
+			}
+			return
+		}
+		await withTaskGroup(of: String?.self) { group in
+			for source in active {
+				group.addTask { @MainActor in
+					do {
+						try await viewModel.refreshSource(source)
+						return nil
+					} catch {
+						return error.localizedDescription
+					}
+				}
+			}
+			for await failure in group {
+				if let failure { _refreshError = failure }
+			}
 		}
 	}
 	

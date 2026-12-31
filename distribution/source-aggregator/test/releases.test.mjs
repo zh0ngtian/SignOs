@@ -225,3 +225,24 @@ test('keeps single-app repos deduplicated and respects user tagPrefix filters du
   const filteredSingle = await discoverCandidates({ repository: 'owner/archive', tagPrefix: 'quantumult-' }, {}, multiSubfamily.cache, multiSubfamily.transport);
   assert.deepEqual(filteredSingle.map(x => [x.tag, x.suggestedTagPrefix]), [['quantumult-x-v1.9.0', 'quantumult-']]);
 });
+
+test('coalesces concurrent release fetches for the same repository', async () => {
+  const store = new Map();
+  const cache = { get: async k => store.get(k), put: async (k, v) => store.set(k, v) };
+  let calls = 0;
+  const transport = async () => {
+    calls++;
+    await new Promise(resolve => setTimeout(resolve, 25));
+    return new Response(JSON.stringify([
+      release(20, 'app-a-v1.0.0', ['AppA.ipa']),
+      release(19, 'app-b-v2.0.0', ['AppB.ipa']),
+    ]), { status: 200, headers: { ETag: '"shared"' } });
+  };
+  const [a, b] = await Promise.all([
+    releaseCandidates({ repository: 'owner/shared', tagPrefix: 'app-a-' }, {}, cache, transport),
+    releaseCandidates({ repository: 'owner/shared', tagPrefix: 'app-b-' }, {}, cache, transport),
+  ]);
+  assert.equal(calls, 1, 'concurrent subscriptions to the same repo share one in-flight GitHub request');
+  assert.equal(chooseCandidate(a).name, 'AppA.ipa');
+  assert.equal(chooseCandidate(b).name, 'AppB.ipa');
+});

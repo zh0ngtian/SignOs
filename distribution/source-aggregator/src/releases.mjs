@@ -60,57 +60,90 @@ export function sourceEntry(entry) {
   return { ...entry, current: resolve(entry.current), history: entry.history.map(resolve) };
 }
 
+const inFlightByCache = new WeakMap();
+function inFlightMap(cache) {
+  let map = inFlightByCache.get(cache);
+  if (!map) { map = new Map(); inFlightByCache.set(cache, map); }
+  return map;
+}
+
+async function loadRepositoryReleases(config, env, cache, cacheKey, transport) {
+  const previous = await cache.get(cacheKey);
+  if (previous && typeof previous.requiresAuthentication === 'boolean' && Date.now() - previous.checkedAt < 60000) {
+    return { releases: previous.releases, requiresAuthentication: previous.requiresAuthentication };
+  }
+  const headers = githubHeaders(env);
+  if (previous?.etag) headers['If-None-Match'] = previous.etag;
+  const [authResult, firstResult] = await Promise.allSettled([
+    privateRepository(config.repository, env, transport),
+    transport(`https://api.github.com/repos/${config.repository}/releases?per_page=100&page=1`, {
+      headers, redirect: 'manual', signal: AbortSignal.timeout(15000),
+    }),
+  ]);
+  if (authResult.status === 'rejected') {
+    if (firstResult.status === 'fulfilled') await firstResult.value.body?.cancel();
+    throw authResult.reason;
+  }
+  if (firstResult.status === 'rejected') throw firstResult.reason;
+  const requiresAuthentication = authResult.value;
+  let etag = null;
+  let releases = [];
+  for (let page = 1; page <= 10; page++) {
+    const response = page === 1 ? firstResult.value : await transport(`https://api.github.com/repos/${config.repository}/releases?per_page=100&page=${page}`, {
+      headers: { ...headers, 'If-None-Match': '' }, redirect: 'manual', signal: AbortSignal.timeout(15000),
+    });
+    if (page === 1 && response.status === 304 && previous) {
+      await response.body?.cancel();
+      releases = previous.releases; etag = previous.etag; break;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      const limited = response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
+      throw new SourceError(limited ? 'GITHUB_RATE_LIMIT' : 'GITHUB_UNAVAILABLE', limited ? 'GitHub API 已限流，请稍后重试' : `无法读取 GitHub Release（HTTP ${response.status}）`, 422, limited || response.status >= 500);
+    }
+    // Release notes are capped before persistence; token and transient API headers never persist.
+    const reader = response.body.getReader();
+    const chunks = []; let count = 0;
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      count += value.length;
+      if (count > 4 * 1024 * 1024) { await reader.cancel(); throw new SourceError('RELEASE_RESPONSE_LIMIT', 'GitHub Release 响应超过处理限额'); }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(count); let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    let raw;
+    try { raw = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new SourceError('GITHUB_RESPONSE_INVALID', 'GitHub Release 返回内容无效'); }
+    if (!Array.isArray(raw)) throw new SourceError('GITHUB_RESPONSE_INVALID', 'GitHub Release 返回内容无效');
+    if (page === 1) etag = response.headers.get('etag');
+    releases.push(...raw.filter(x => !x.draft).map(x => ({
+      id: x.id, tag: x.tag_name, prerelease: x.prerelease, publishedAt: x.published_at,
+      notes: String(x.body ?? '').slice(0, 2000),
+      assets: (x.assets ?? []).filter(a => /\.ipa$/i.test(a.name)).map(a => ({
+        id: a.id, name: a.name, size: a.size, url: a.browser_download_url, updatedAt: a.updated_at,
+      })),
+    })));
+    if (JSON.stringify(releases).length > 1024 * 1024) throw new SourceError('RELEASE_SCAN_LIMIT', 'Release 列表超过处理限额，请缩小仓库范围');
+    if (!response.headers.get('link')?.includes('rel="next"')) break;
+    if (page === 10) throw new SourceError('RELEASE_SCAN_LIMIT', 'Release 列表超过扫描限额，请缩小仓库范围');
+  }
+  await cache.put(cacheKey, { etag, releases, requiresAuthentication, checkedAt: Date.now() });
+  return { releases, requiresAuthentication };
+}
+
 async function eligibleReleases(config, env, cache, transport = fetch) {
   const prefixes = tagPrefixes(config.tagPrefix);
   // Cache a bounded complete release listing, shared by subscriptions to this repo.
   const cacheKey = `github:${config.repository.toLowerCase()}`;
-  const previous = await cache.get(cacheKey);
-  let releases, requiresAuthentication = previous?.requiresAuthentication;
-  if (previous && typeof requiresAuthentication === 'boolean' && Date.now() - previous.checkedAt < 60000) releases = previous.releases;
-  else {
-    requiresAuthentication = await privateRepository(config.repository, env, transport);
-    const headers = githubHeaders(env);
-    if (previous?.etag) headers['If-None-Match'] = previous.etag;
-    let etag = null;
-    releases = [];
-    for (let page = 1; page <= 10; page++) {
-      const response = await transport(`https://api.github.com/repos/${config.repository}/releases?per_page=100&page=${page}`, {
-        headers: page === 1 ? headers : { ...headers, 'If-None-Match': '' }, redirect: 'manual', signal: AbortSignal.timeout(15000),
-      });
-      if (page === 1 && response.status === 304 && previous) { releases = previous.releases; etag = previous.etag; break; }
-      if (!response.ok) {
-        await response.body?.cancel();
-        const limited = response.status === 429 || (response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0');
-        throw new SourceError(limited ? 'GITHUB_RATE_LIMIT' : 'GITHUB_UNAVAILABLE', limited ? 'GitHub API 已限流，请稍后重试' : `无法读取 GitHub Release（HTTP ${response.status}）`, 422, limited || response.status >= 500);
-      }
-      // Release notes are capped before persistence; token and transient API headers never persist.
-      const reader = response.body.getReader();
-      const chunks = []; let count = 0;
-      for (;;) {
-        const { value, done } = await reader.read(); if (done) break;
-        count += value.length;
-        if (count > 4 * 1024 * 1024) { await reader.cancel(); throw new SourceError('RELEASE_RESPONSE_LIMIT', 'GitHub Release 响应超过处理限额'); }
-        chunks.push(value);
-      }
-      const bytes = new Uint8Array(count); let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      let raw;
-      try { raw = JSON.parse(new TextDecoder().decode(bytes)); } catch { throw new SourceError('GITHUB_RESPONSE_INVALID', 'GitHub Release 返回内容无效'); }
-      if (!Array.isArray(raw)) throw new SourceError('GITHUB_RESPONSE_INVALID', 'GitHub Release 返回内容无效');
-      if (page === 1) etag = response.headers.get('etag');
-      releases.push(...raw.filter(x => !x.draft).map(x => ({
-        id: x.id, tag: x.tag_name, prerelease: x.prerelease, publishedAt: x.published_at,
-        notes: String(x.body ?? '').slice(0, 2000),
-        assets: (x.assets ?? []).filter(a => /\.ipa$/i.test(a.name)).map(a => ({
-          id: a.id, name: a.name, size: a.size, url: a.browser_download_url, updatedAt: a.updated_at,
-        })),
-      })));
-      if (JSON.stringify(releases).length > 1024 * 1024) throw new SourceError('RELEASE_SCAN_LIMIT', 'Release 列表超过处理限额，请缩小仓库范围');
-      if (!response.headers.get('link')?.includes('rel="next"')) break;
-      if (page === 10) throw new SourceError('RELEASE_SCAN_LIMIT', 'Release 列表超过扫描限额，请缩小仓库范围');
-    }
-    await cache.put(cacheKey, { etag, releases, requiresAuthentication, checkedAt: Date.now() });
+  const pending = inFlightMap(cache);
+  let load = pending.get(cacheKey);
+  if (!load) {
+    load = loadRepositoryReleases(config, env, cache, cacheKey, transport).finally(() => {
+      if (pending.get(cacheKey) === load) pending.delete(cacheKey);
+    });
+    pending.set(cacheKey, load);
   }
+  const { releases, requiresAuthentication } = await load;
   const eligible = releases.filter(x => (config.includePrereleases || !x.prerelease) && (!prefixes.length || prefixes.some(prefix => x.tag.startsWith(prefix))));
   eligible.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || b.id - a.id);
   if (!eligible.length) throw new SourceError('RELEASE_NOT_FOUND', '没有找到符合 tag 和预发布规则的 Release');

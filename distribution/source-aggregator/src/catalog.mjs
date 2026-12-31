@@ -11,6 +11,8 @@ import { privateAssetTransport, privateAssetForURL, privateDownloadPath, downloa
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).filter(k => value[k] !== undefined).sort().map(k => [k, canonical(value[k])])) : value;
 const now = () => new Date().toISOString();
 const HISTORY_LIMIT = 20;
+const SYNC_CONCURRENCY = 6;
+const MAX_ALARM_BATCHES = 8;
 const terminal = new Set(['succeeded', 'failed', 'superseded']);
 const ICON_EXTRACTION_VERSION = 1;
 const tokenHash = async token => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -83,19 +85,41 @@ export class Catalog extends DurableObject {
     return result;
   }
 
-  async schedule(entry) {
-    if (entry.config.paused) return;
-    if (this.data.jobs.some(j => j.entryId === entry.id && j.entryRevision === entry.revision && !terminal.has(j.status))) return;
+  enqueue(entry) {
+    if (entry.config.paused) return false;
+    if (this.data.jobs.some(j => j.entryId === entry.id && j.entryRevision === entry.revision && !terminal.has(j.status))) return false;
     const job = { id: crypto.randomUUID(), entryId: entry.id, entryRevision: entry.revision, status: 'queued', attempts: 0, createdAt: now(), nextAt: Date.now() + 50 };
     this.data.jobs.push(job);
     entry.status = 'queued'; entry.error = null;
+    return true;
+  }
+
+  async schedule(entry) {
+    if (!this.enqueue(entry)) return;
     await this.save();
-    const alarm = await this.ctx.storage.getAlarm();
-    if (!alarm || alarm > job.nextAt) await this.ctx.storage.setAlarm(job.nextAt);
+    await this.nextAlarm();
+  }
+
+  async invalidateReleaseCache(entries) {
+    const repos = [...new Set(entries
+      .filter(e => !e.config.paused && e.config.kind === 'github')
+      .map(e => e.config.repository.toLowerCase()))];
+    await Promise.all(repos.map(async repo => {
+      const key = `github:${repo}`;
+      const cached = await this.ctx.storage.get(key);
+      if (cached) await this.ctx.storage.put(key, { ...cached, checkedAt: 0 });
+    }));
   }
 
   async tick() {
-    for (const entry of this.data.entries) await this.schedule(entry);
+    let changed = false;
+    for (const entry of this.data.entries) {
+      if (this.enqueue(entry)) changed = true;
+    }
+    if (changed) {
+      await this.save();
+      await this.nextAlarm();
+    }
   }
 
   async inspectIPA(url, extractIcon = true, privateAsset = null) {
@@ -232,7 +256,7 @@ export class Catalog extends DurableObject {
       }
       if (match) {
         const entry = this.entry(match[1]);
-        if (match[2] === 'sync' && method === 'POST') { if (entry.config.kind === 'github') await this.ctx.storage.delete(`github:${entry.config.repository.toLowerCase()}`); await this.schedule(entry); return json({ entry: sourceEntry(entry), revision: this.data.revision }, 202); }
+        if (match[2] === 'sync' && method === 'POST') { await this.invalidateReleaseCache([entry]); await this.schedule(entry); return json({ entry: sourceEntry(entry), revision: this.data.revision }, 202); }
         this.checkRevision(body);
         if (match[2] === 'presentation' && method === 'POST') {
           if (typeof body.developerName !== 'string' || body.developerName.length > 200 || typeof body.description !== 'string' || body.description.length > 4000) throw new SourceError('INVALID_SETTINGS', '展示信息无效');
@@ -267,7 +291,12 @@ export class Catalog extends DurableObject {
           return json({ entry: sourceEntry(entry), revision: this.data.revision });
         }
       }
-      if (path === '/api/sync' && method === 'POST') { await this.tick(); return json({ accepted: true }, 202); }
+      if (path === '/api/sync' && method === 'POST') {
+        const force = body.force === true;
+        if (force) await this.invalidateReleaseCache(this.data.entries);
+        await this.tick();
+        return json({ accepted: true, forced: force }, 202);
+      }
       if (path === '/api/settings' && method === 'PATCH') {
         this.checkRevision(body);
         if (typeof body.name !== 'string' || !body.name.trim() || body.name.length > 100 || typeof body.description !== 'string' || body.description.length > 2000) throw new SourceError('INVALID_SETTINGS', '软件源名称或简介无效');
@@ -302,27 +331,45 @@ export class Catalog extends DurableObject {
     } catch (error) { return json({ error: errorData(error) }, error.status || 422); }
   }
 
-  async alarm() {
-    const job = this.data.jobs.find(j => !terminal.has(j.status) && j.nextAt <= Date.now());
-    if (!job) { await this.nextAlarm(); return; }
-    const entry = this.data.entries.find(e => e.id === job.entryId);
-    if (!entry || entry.revision !== job.entryRevision || entry.config.paused) {
-      Object.assign(job, { status: 'superseded', finishedAt: now() }); await this.save(); await this.nextAlarm(); return;
+  async executeJob(item) {
+    const { job, config, current } = item;
+    if (job.kind === 'history') {
+      const privateAsset = await privateAssetForURL(job.version.downloadURL, this.env);
+      const inspection = await this.inspectIPA(job.version.downloadURL, false, privateAsset);
+      const sha256 = await this.githubDigest(job.version.downloadURL, job.version.sha256, inspection.fullBytes);
+      return { kind: 'history', inspection, sha256, privateAsset };
     }
-    job.status = 'running'; job.attempts++; job.nextAt = Date.now() + 300000;
-    entry.status = 'parsing'; await this.save();
-    await this.ctx.storage.setAlarm(job.nextAt);
+    const candidate = config.kind === 'github' ? chooseCandidate(await releaseCandidates(config, this.env, this.ctx.storage)) : { url: config.url, notes: '', publishedAt: null };
+    const fingerprint = config.kind === 'github' ? `${candidate.releaseId}:${candidate.id}:${candidate.updatedAt}:${candidate.size}` : null;
+    let inspection;
+    if (config.kind === 'url' && current?.downloadURL === candidate.url) {
+      await checkIPAExists(candidate.url);
+      inspection = current.inspection;
+    } else if (current?.fingerprint === fingerprint && fingerprint && current.downloadURL === candidate.url && current.inspection.iconExtractionVersion === ICON_EXTRACTION_VERSION) inspection = current.inspection;
+    else inspection = await this.inspectIPA(candidate.url, true, candidate.privateAsset);
+    return { kind: 'sync', config, candidate, fingerprint, inspection };
+  }
+
+  applyJobResult(job, settled) {
+    const live = this.data.entries.find(e => e.id === job.entryId);
+    const applyError = error => {
+      if (live && live.revision === job.entryRevision) {
+        const reason = errorData(error); live.error = reason;
+        if (reason.retryable && job.attempts < 3) {
+          job.status = 'queued'; job.nextAt = Date.now() + Math.min(60000 * 2 ** (job.attempts - 1), 300000); live.status = 'retrying';
+        } else { job.status = 'failed'; job.finishedAt = now(); live.status = 'failed'; }
+        this.data.revision++;
+      } else Object.assign(job, { status: 'superseded', finishedAt: now() });
+    };
+    if (settled.status === 'rejected') { applyError(settled.reason); return; }
     try {
-      if (job.kind === 'history') {
-        const privateAsset = await privateAssetForURL(job.version.downloadURL, this.env);
-        const inspection = await this.inspectIPA(job.version.downloadURL, false, privateAsset);
-        const sha256 = await this.githubDigest(job.version.downloadURL, job.version.sha256, inspection.fullBytes);
-        const live = this.data.entries.find(e => e.id === job.entryId);
+      const outcome = settled.value;
+      if (outcome.kind === 'history') {
         if (!live || live.revision !== job.entryRevision) Object.assign(job, { status: 'superseded', finishedAt: now() });
         else {
-          if (inspection.metadata.bundleIdentifier !== live.current?.metadata.bundleIdentifier) throw new SourceError('BUNDLE_ID_CHANGED', '历史 IPA 的 Bundle ID 与应用不符');
+          if (outcome.inspection.metadata.bundleIdentifier !== live.current?.metadata.bundleIdentifier) throw new SourceError('BUNDLE_ID_CHANGED', '历史 IPA 的 Bundle ID 与应用不符');
           if (!live.history.some(v => v.downloadURL === job.version.downloadURL)) {
-            const version = { metadata: inspection.metadata, inspection, downloadURL: job.version.downloadURL, date: job.version.date, sha256, inspectedAt: now(), notes: '', ...(privateAsset ? { privateAsset } : {}) };
+            const version = { metadata: outcome.inspection.metadata, inspection: outcome.inspection, downloadURL: job.version.downloadURL, date: job.version.date, sha256: outcome.sha256, inspectedAt: now(), notes: '', ...(outcome.privateAsset ? { privateAsset: outcome.privateAsset } : {}) };
             this.checkCapacity(live, live.current, [...live.history, version]);
             live.history.push(version);
           }
@@ -331,22 +378,12 @@ export class Catalog extends DurableObject {
           Object.assign(job, { status: 'succeeded', finishedAt: now() }); this.data.revision++;
           live.status = live.published ? 'succeeded' : 'ready';
         }
-        await this.save(); await this.nextAlarm(); return;
+        return;
       }
-      const config = structuredClone(entry.config);
-      const candidate = config.kind === 'github' ? chooseCandidate(await releaseCandidates(config, this.env, this.ctx.storage)) : { url: config.url, notes: '', publishedAt: null };
-      const fingerprint = config.kind === 'github' ? `${candidate.releaseId}:${candidate.id}:${candidate.updatedAt}:${candidate.size}` : null;
-      let inspection;
-      if (config.kind === 'url' && entry.current?.downloadURL === candidate.url) {
-        await checkIPAExists(candidate.url);
-        inspection = entry.current.inspection;
-      } else if (entry.current?.fingerprint === fingerprint && fingerprint && entry.current.downloadURL === candidate.url && entry.current.inspection.iconExtractionVersion === ICON_EXTRACTION_VERSION) inspection = entry.current.inspection;
-      else inspection = await this.inspectIPA(candidate.url, true, candidate.privateAsset);
-      // Network awaits can interleave with edits or deletion. Publish only to the same revision.
-      const live = this.data.entries.find(e => e.id === job.entryId);
       if (!live || live.revision !== job.entryRevision || live.config.paused) {
         Object.assign(job, { status: 'superseded', finishedAt: now() });
       } else {
+        const { config, candidate, fingerprint, inspection } = outcome;
         if (live.current && inspection.metadata.bundleIdentifier !== live.current.metadata.bundleIdentifier) throw new SourceError('BUNDLE_ID_CHANGED', '新 IPA 的 Bundle ID 与原应用不符，已保留原版本');
         const current = { metadata: inspection.metadata, inspection, downloadURL: candidate.url, date: candidate.publishedAt || now(), notes: candidate.notes, tag: candidate.tag || null, assetName: candidate.name || null, fingerprint, inspectedAt: now(), ...(candidate.privateAsset ? { privateAsset: candidate.privateAsset } : {}) };
         const same = live.current && live.current.downloadURL === current.downloadURL && live.current.inspection.strongETag === inspection.strongETag && JSON.stringify(live.current.metadata) === JSON.stringify(current.metadata);
@@ -369,17 +406,37 @@ export class Catalog extends DurableObject {
         Object.assign(job, { status: 'succeeded', finishedAt: now() });
         this.data.revision++;
       }
-    } catch (error) {
-      const live = this.data.entries.find(e => e.id === job.entryId);
-      if (live && live.revision === job.entryRevision) {
-        const reason = errorData(error); live.error = reason;
-        if (reason.retryable && job.attempts < 3) {
-          job.status = 'queued'; job.nextAt = Date.now() + Math.min(60000 * 2 ** (job.attempts - 1), 300000); live.status = 'retrying';
-        } else { job.status = 'failed'; job.finishedAt = now(); live.status = 'failed'; }
-        this.data.revision++;
-      } else Object.assign(job, { status: 'superseded', finishedAt: now() });
+    } catch (error) { applyError(error); }
+  }
+
+  async alarm() {
+    for (let round = 0; round < MAX_ALARM_BATCHES; round++) {
+      const currentTime = Date.now();
+      const due = this.data.jobs.filter(j => !terminal.has(j.status) && j.nextAt <= currentTime);
+      if (!due.length) break;
+      const batch = [];
+      let dirty = false;
+      for (const job of due) {
+        const entry = this.data.entries.find(e => e.id === job.entryId);
+        if (!entry || entry.revision !== job.entryRevision || entry.config.paused) {
+          Object.assign(job, { status: 'superseded', finishedAt: now() }); dirty = true; continue;
+        }
+        if (batch.length >= SYNC_CONCURRENCY) break;
+        job.status = 'running'; job.attempts++; job.nextAt = Date.now() + 300000;
+        entry.status = 'parsing'; dirty = true;
+        batch.push({ job, config: structuredClone(entry.config), current: entry.current ? structuredClone(entry.current) : null });
+      }
+      if (!batch.length) {
+        if (dirty) await this.save();
+        continue;
+      }
+      await this.save();
+      await this.ctx.storage.setAlarm(Math.min(...batch.map(item => item.job.nextAt)));
+      const results = await Promise.allSettled(batch.map(item => this.executeJob(item)));
+      for (let i = 0; i < batch.length; i++) this.applyJobResult(batch[i].job, results[i]);
+      await this.save();
     }
-    await this.save(); await this.nextAlarm();
+    await this.nextAlarm();
   }
 
   async backupSignature(payload) {

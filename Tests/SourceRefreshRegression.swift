@@ -110,6 +110,8 @@ final class SourceFixtureProtocol: URLProtocol {
                              "published": true, "history": [], "status": failSync ? "failed" : "succeeded",
                              "error": failSync ? ["code": "upstream", "message": "Upstream unavailable"] as Any : NSNull()]]
             ])
+        } else if url.path == "/api/sync" {
+            connection.reply(["accepted": true, "forced": true], status: 202)
         } else if url.path.hasSuffix("/sync") {
             connection.reply([:], status: 202)
         } else {

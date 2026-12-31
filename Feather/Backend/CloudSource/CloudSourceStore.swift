@@ -121,7 +121,9 @@ final class CloudSourceStore {
 
     func synchronize(_ entry: CloudSourceEntry? = nil) async {
         await perform {
-            _ = try await self.request("POST", entry.map { "/api/entries/\($0.id)/sync" } ?? "/api/sync", body: [:])
+            let path = entry.map { "/api/entries/\($0.id)/sync" } ?? "/api/sync"
+            let body: [String: Any] = entry == nil ? ["force": true] : [:]
+            _ = try await self.request("POST", path, body: body)
             try await self.load()
         }
     }
@@ -131,28 +133,86 @@ final class CloudSourceStore {
         guard !isBusy else { throw URLError(.resourceUnavailable) }
         isBusy = true
         defer { isBusy = false }
-        endpoint = try CloudSourceEndpoint.baseURL(address)
+        let baseEndpoint = try CloudSourceEndpoint.baseURL(address)
+        endpoint = baseEndpoint
         self.token = token
         self.expectedIdentifier = expectedIdentifier
         try await load()
-        // Per-entry synchronization clears GitHub release caches; the bulk endpoint only schedules jobs.
-        for entry in snapshot?.entries ?? [] where !entry.config.paused {
-            try Task.checkCancellation()
-            _ = try await request("POST", "/api/entries/\(entry.id)/sync", body: [:])
+        let activeEntries = snapshot?.entries.filter { !$0.config.paused } ?? []
+        guard !activeEntries.isEmpty else { return [] }
+
+        // Prefer a single forced bulk sync; fall back to bounded concurrent per-entry syncs
+        // when connected to an older aggregator worker that does not acknowledge `forced: true`.
+        let bulkForced = try await triggerBulkForcedSync()
+        if !bulkForced {
+            try await triggerPerEntrySyncs(activeEntries.map(\.id), endpoint: baseEndpoint, token: token)
         }
+
         try await load()
         let deadline = Date().addingTimeInterval(60)
-        while snapshot?.entries.contains(where: { !$0.config.paused && $0.isWorking }) == true {
+        let pollIntervalsMs: [Int] = [300, 500, 800, 1200, 2000]
+        var pollStep = 0
+        while snapshot?.entries.contains(where: { !$0.config.paused && $0.isActivelySyncing }) == true {
             guard Date() < deadline else {
                 throw NSError(domain: "CloudSource", code: 3, userInfo: [NSLocalizedDescriptionKey: "远端同步尚未完成，请稍后在更新页下拉重试。"])
             }
-            try await Task.sleep(for: .seconds(2))
+            let delayMs = pollIntervalsMs[min(pollStep, pollIntervalsMs.count - 1)]
+            pollStep += 1
+            try await Task.sleep(for: .milliseconds(delayMs))
             try await load()
         }
         try Task.checkCancellation()
-        return snapshot?.entries.filter { !$0.config.paused && $0.status == "failed" }.map {
+        return snapshot?.entries.filter { !$0.config.paused && ($0.status == "failed" || $0.status == "retrying") }.map {
             "\($0.title): \($0.error?.message ?? $0.statusText)"
         } ?? []
+    }
+
+    private func triggerBulkForcedSync() async throws -> Bool {
+        struct BulkResponse: Decodable { let forced: Bool? }
+        do {
+            let data = try await request("POST", "/api/sync", body: ["force": true])
+            let response = try? JSONDecoder().decode(BulkResponse.self, from: data)
+            return response?.forced == true
+        } catch {
+            if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled {
+                throw error
+            }
+            let code = (error as NSError).code
+            if (error as NSError).domain == "CloudSource" && (code == 401 || code == 403) {
+                throw error
+            }
+            return false
+        }
+    }
+
+    private func triggerPerEntrySyncs(_ entryIDs: [String], endpoint: URL, token: String) async throws {
+        let session = self.session
+        let maxConcurrency = 6
+        let emptyBody = Data("{}".utf8)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var iterator = entryIDs.makeIterator()
+            for _ in 0..<min(maxConcurrency, entryIDs.count) {
+                guard let id = iterator.next() else { break }
+                group.addTask {
+                    try Task.checkCancellation()
+                    _ = try await Self.performRequest(
+                        session: session, endpoint: endpoint, token: token,
+                        method: "POST", path: "/api/entries/\(id)/sync", bodyData: emptyBody
+                    )
+                }
+            }
+            while try await group.next() != nil {
+                if let id = iterator.next() {
+                    group.addTask {
+                        try Task.checkCancellation()
+                        _ = try await Self.performRequest(
+                            session: session, endpoint: endpoint, token: token,
+                            method: "POST", path: "/api/entries/\(id)/sync", bodyData: emptyBody
+                        )
+                    }
+                }
+            }
+        }
     }
 
     var onEntryDeleted: ((CloudSourceEntry, URL?, String?) -> Void)?
@@ -217,14 +277,25 @@ final class CloudSourceStore {
 
     private func request(_ method: String, _ path: String, body: [String: Any]? = nil) async throws -> Data {
         guard let endpoint else { throw URLError(.badURL) }
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await Self.performRequest(
+            session: session, endpoint: endpoint, token: token,
+            method: method, path: path, bodyData: bodyData
+        )
+    }
+
+    nonisolated private static func performRequest(
+        session: URLSession, endpoint: URL, token: String,
+        method: String, path: String, bodyData: Data? = nil
+    ) async throws -> Data {
         var request = URLRequest(url: endpoint.appendingPathComponent(String(path.dropFirst())), cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
         request.setValue("SignOs-App/1", forHTTPHeaderField: "User-Agent")
         request.timeoutInterval = 30
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        if let body {
+        if let bodyData {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.httpBody = bodyData
         }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
