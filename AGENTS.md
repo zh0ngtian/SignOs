@@ -23,7 +23,7 @@
 - 为 SignOs 主应用（`com.signos.app`）配置「免 VPN 直连」时，在 Mac 的仓库根目录运行 `./scripts/signos-pair`。已将命令加入 `PATH` 时可直接运行 `signos-pair`。查看帮助用 `./scripts/signos-pair --help`。
 - 使用完整 Xcode 26+，仅通过 USB 连接目标 iPhone。解锁并完成双端信任，在访达「通用」勾选「接入 Wi-Fi 时显示此 iPhone」并应用。开启 iPhone 开发者模式，连接 Wi-Fi 或开启个人热点。
 - 运行期间保持 SignOs 在前台并解锁，允许访问本地网络。以终端提示「配对成功」为准。助手验证本机直连后将 Lockdown 配对写入钥匙串，保留原安装方式和 Remote Pairing。按需在「设置 → 安装与设备连接」选择「免 VPN 直连」并点「测试直连」。
-- 旧版不支持助手时，按 [README](README.md#个人签名和免-vpn-直连实验性) 手动导入并测试。配对文件含设备私钥，不提交、不上传、不写入日志。用法变更时同步 [App 关于页](Feather/Views/Settings/About/AboutView.swift) 和 [Mac 一键配对说明](README.md#mac-一键配对)。
+- 旧版不支持助手时，按 [README](README.md#个人签名和免-vpn-直连实验性) 手动导入并测试。配对文件含设备私钥，不提交、不上传、不写入日志。用法变更时同步 App 内的[「如何生成 Lockdown 配对文件？」](Feather/Personal/PersonalSettings.swift) 和 [Mac 一键配对说明](README.md#mac-一键配对)。
 
 ## 交互与信息架构原则
 

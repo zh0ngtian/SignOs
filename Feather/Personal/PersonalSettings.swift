@@ -284,11 +284,23 @@ private struct LockdownPairingGuide: View {
         DisclosureGroup("如何生成 Lockdown 配对文件？") {
             step("1. 用数据线连接电脑", "解锁这台设备，按提示轻点“信任”并输入设备密码。")
             step("2. 开启 Wi-Fi 同步", "在 Mac 的“访达”或 Windows 的“Apple 设备”中选择这台设备。打开“通用”或“常规”，勾选“接入 Wi-Fi 时显示此设备”，再点“应用”。")
-            Text("Mac 快捷配对：安装完整 Xcode，开启开发者模式，连接 Wi-Fi，然后在 SignOs 仓库根目录运行 scripts/signos-pair。保持本机解锁并允许本地网络访问，终端提示成功后可跳过以下步骤。")
-            step("3. 手动导出文件", "从官网下载并打开 iLoader，选择这台设备。点“管理配对文件” → “导出（不推荐）”，确认后保存 pairingFile.plist。这里仅支持 Lockdown 配对文件，无法使用 Remote 配对文件。")
+            VStack(alignment: .leading, spacing: 8) {
+                step("方式一 · Mac 一键配对", "适用于 SignOs 主应用，无需 iLoader。Mac 需安装完整的 Xcode 26 或更高版本。只连接要配对的设备，开启设备的开发者模式，连接 Wi-Fi 或开启个人热点。")
+                Text("在 Mac 终端进入 SignOs 仓库根目录，运行以下命令。如果已安装 `signos-pair` 命令，可在任意目录直接运行它。")
+                    .foregroundStyle(.secondary)
+                Text(verbatim: "./scripts/signos-pair")
+                    .font(.body.monospaced())
+                    .foregroundStyle(.primary)
+                    .textSelection(.enabled)
+                Text("保持 SignOs 在前台并解锁，允许访问本地网络。终端显示“配对成功”后即可拔线，配对已保存到钥匙串，无需手动导入。可轻点下方的“测试直连”再次验证。")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.subheadline)
+            .fixedSize(horizontal: false, vertical: true)
+            step("方式二 · 手动导出并导入", "从官网下载并打开 iLoader，选择这台设备。点“管理配对文件” → “导出（不推荐）”，确认后保存 pairingFile.plist。这里仅支持 Lockdown 配对文件，无法使用 Remote 配对文件。")
             Link("iLoader 官网 · iloader.app", destination: URL(string: "https://iloader.app/")!)
-            step("4. 传回这台设备", "用隔空投送存到“文件”App，或通过 USB 文件共享将文件拷贝到 SignOs 文件夹。文件含有设备凭据，请勿发给他人或上传到网站。")
-            step("5. 导入并测试", "轻点下方的“导入 Lockdown 配对文件”，选择刚保存的文件。连接 Wi-Fi，开启开发者模式并允许 SignOs 访问本地网络，然后轻点“测试直连”。")
+            step("传回这台设备", "用隔空投送存到“文件”App，或通过 USB 文件共享将文件拷贝到 SignOs 文件夹。文件含有设备凭据，请勿发给他人或上传到网站。")
+            step("导入并测试", "轻点下方的“导入 Lockdown 配对文件”，选择刚保存的文件。连接 Wi-Fi，开启开发者模式并允许 SignOs 访问本地网络，然后轻点“测试直连”。")
         }
     }
 
