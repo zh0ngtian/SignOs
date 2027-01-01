@@ -26,7 +26,7 @@ contributors for their work, this wouldn't exist without them.
 
 ### 个人签名和免 VPN 直连（实验性）
 
-1. 在「设置 → Apple 账号与个人签名 → 免 VPN 直连」或安装设置的「免 VPN 直连」中，展开「如何生成 Lockdown 配对文件？」查看分步指南。首次用数据线连接电脑并信任，在 Mac 访达或 Windows「Apple 设备」中开启 Wi-Fi 同步。用电脑版 [iLoader](https://iloader.app/) 选中本机，点「管理配对文件 → 导出（不推荐）」，保存 `pairingFile.plist`。通过隔空投送或 USB 文件共享传回本机，导入后开启开发者模式、允许本地网络访问并测试直连。已有本机配对可直接测试。此处不支持 Remote 配对文件。配对文件含有设备凭据，请勿分享或上传。
+1. 免 VPN 直连使用本机的 Lockdown 配对记录。Mac 可用下方的[一键配对命令](#mac-一键配对)，已有配对可直接测试。手动方式见「设置 → 安装与设备连接 → 免 VPN 直连 → 如何生成 Lockdown 配对文件？」。首次用数据线连接电脑并信任，在 Mac 访达或 Windows「Apple 设备」中开启 Wi-Fi 同步。用电脑版 [iLoader](https://iloader.app/) 选中本机，点「管理配对文件 → 导出（不推荐）」，保存 `pairingFile.plist`。通过隔空投送或 USB 文件共享传回本机，导入后开启开发者模式、允许本地网络访问并测试直连。此处不支持 Remote 配对文件。配对文件含有设备凭据，请勿分享或上传。
 2. 使用现有 P12 时，可在安装设置选择「免 VPN 直连」。原服务器和 VPN 配对路径仍可选择。个人账号签名使用直连，失败会保留签名包供重试。
 3. 登录 Apple 账号，完成双重认证并选择免费或付费团队。登录辅助服务与 iLoader 对齐，固定使用 `https://ani.iloader.app`，不自动切换其他提供方。服务能看到请求来源、随机认证标识及认证配置数据。Apple 账号密码和验证码只用于当次 Apple 登录，账号授权和私钥保存在设备钥匙串。移除账号会删除相应的本机密钥，不能撤销，也不会吊销 Apple 端的证书。
 4. 在「应用 → 应用详情」选择使用 Apple 账号签名并安装，或在获取新 App、直接导入 IPA/URL 时按提示选择个人签名。首次使用会在 Apple 注册设备、申请开发证书和 App ID。发生标识符冲突时，请在「软件源 → 软件源设置 → 本机 Bundle ID」中选择可用 ID。新身份可能需要单独安装。遇到证书配额上限时不会自动撤销旧证书。免费团队受每设备 3 个 App、最多 10 个 App ID、描述文件有效期 7 天等限制，见 [Apple 账号说明](https://developer.apple.com/help/account/basics/about-your-developer-account/)。
@@ -34,6 +34,18 @@ contributors for their work, this wouldn't exist without them.
 6. 「安装独立的 SignOs 个人版」按团队使用独立 Bundle ID、钥匙串和容器，不改变正式 OTA 身份。请在新副本内重新登录同一团队，导入配对文件，选择「关联本机 SignOs 并开启自身续签」。个人版占一个免费安装名额，完全过期后需使用仍能运行的安装工具恢复。
 7. 在没有 Wi-Fi 网络时可从「安装与设备连接」（设备配对安装或免 VPN 直连与热点）分享「SignOs 连接助手」到「文件」，打开添加并保留名称。该快捷指令同时包含个人热点开关（`on` / `off` / `restart`）与设备配对安装所需的飞行模式重连（`reconnect`，开启飞行模式 2 秒后自动关闭）。使用热点需套餐支持个人热点且无线局域网开关保持开启；使用设备配对安装需开启 Quantumult X 或 LocalDevVPN 等回环 VPN 并导入 Remote Pairing 配对文件。用户主动发起任务时才允许跳转快捷指令，返回后检查实际连接。包内资源 [SignOsConnector.shortcut](Feather/Resources/SignOsConnector.shortcut) 分享时恢复中文名。可在 Mac 上用 `python3 PersonalSigning/hotspot.py` 重新生成签名快捷指令。
 8. 自动续签在打开 SignOs（启动或回到前台）时触发，不支持 iOS 后台 App 刷新；如需不打开应用定时续签，请配置「快捷指令」自动化。续签受联网、设备解锁、Apple 授权和配对有效性限制，应用锁开启时请在前台手动续签。快捷指令可查询即将到期的应用和剩余天数、测试直连、续签全部或指定应用，且不会主动开关热点。
+
+#### Mac 一键配对
+
+在装有完整 Xcode 26+ 的 Mac 上使用 [signos-pair](scripts/signos-pair)。它需要支持此助手的 SignOs 主应用（`com.signos.app`），无需 iLoader、管理员权限或额外 Python 包。
+
+1. 只用 USB 连接目标 iPhone，解锁并在访达和手机上完成信任。在访达「通用」中勾选「接入 Wi-Fi 时显示此 iPhone」并应用。开启 iPhone 开发者模式，连接 Wi-Fi 或开启个人热点。
+2. 从仓库根目录执行 `./scripts/signos-pair`。在手机上保持 SignOs 前台并解锁，若有提示，允许访问本地网络。
+3. 终端显示「配对成功」后即可拔线。需要使用该通道时，在「设置 → 安装与设备连接」选择「免 VPN 直连」。助手不会更改安装方式、VPN 或 Remote Pairing 配对。
+
+助手通过 macOS 的 usbmuxd 读取当前 USB 设备的配对记录。SignOs 就绪后，由 Xcode 的 devicectl 写入应用私有临时目录。Mac 的临时副本在传输结束后删除，手机读取后移除临时文件，验证本机身份和实际连接成功后才更新钥匙串。验证失败时保留已有配对。若终端没有收到回应，请检查客户端版本、应用锁和 USB 连接，在手机上点「测试直连」确认状态后再重试。
+
+#### 连接与签名行为
 
 应用页和详情在「设备配对安装」与「免 VPN 直连」模式下按实际 Bundle ID 读取本机安装状态、版本与构建号；没有配对或连接不可用时显示「无法确认安装状态」。在「本地服务器」模式下则沿用本地包状态与版本展示（`已安装 / 待安装 · 版本号`），无需配置 Lockdown 配对文件。本地签名包和历史版本仍可在详情查看。
 

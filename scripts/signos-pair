@@ -1,0 +1,127 @@
+#!/usr/bin/python3 -I
+"""通过已信任的 USB 连接，将这台 Mac 的 Lockdown 配对交给 SignOs。"""
+
+import argparse
+import os
+import plistlib
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+APP = "com.signos.app"
+
+
+class PairError(Exception):
+    pass
+
+
+def usbmux(message, **fields):
+    request = plistlib.dumps(dict(MessageType=message, ClientVersionString="SignOs",
+                                  kLibUSBMuxVersion=3, **fields))
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        sock.settimeout(5)
+        sock.connect("/var/run/usbmuxd")
+        sock.sendall(struct.pack("<4I", 16 + len(request), 1, 8, 1) + request)
+        with sock.makefile("rb") as stream:
+            size, version, kind, tag = struct.unpack("<4I", stream.read(16))
+            if (version, kind, tag) != (1, 8, 1) or not 16 < size <= 4 * 1024 * 1024:
+                raise PairError("Mac 返回了无效的 USB 响应。")
+            return plistlib.loads(stream.read(size - 16))
+
+
+def select_device(devices):
+    ids = {d["Properties"]["SerialNumber"] for d in devices
+           if d["Properties"].get("ConnectionType") == "USB"}
+    if not ids:
+        raise PairError("未找到 USB 设备。请用数据线连接 iPhone 并解锁。")
+    if len(ids) != 1:
+        raise PairError("检测到多台 USB 设备。请只连接要配对的那一台。")
+    return ids.pop()
+
+
+def pairing_record(udid):
+    data = usbmux("ReadPairRecord", PairRecordID=udid).get("PairRecordData")
+    if not data:
+        raise PairError("请在访达中选择 iPhone，完成两端的“信任”并重试。")
+    record = plistlib.loads(data)
+    if record.get("UDID", udid).lower() != udid.lower():
+        raise PairError("Mac 的配对记录与当前设备不匹配。")
+    record["UDID"] = udid
+    return plistlib.dumps(record, fmt=plistlib.FMT_BINARY)
+
+
+def devicectl(group, command, *args):
+    cmd = ["/usr/bin/xcrun", "devicectl", "device", group, command, "--timeout", "8", *args]
+    return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12).returncode == 0
+
+
+def pair(udid, folder):
+    session = str(uuid.uuid4())
+    base = "tmp/SignOsMacPairing/" + session
+    target = ["--device", udid, "--domain-type", "appDataContainer", "--domain-identifier", APP]
+    status = folder / "status"
+
+    def wait_for_result(pending, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            status.unlink(missing_ok=True)
+            if devicectl("copy", "from", *target, "--source", base + ".status", "--destination", str(status)):
+                result = status.read_bytes()
+                if result != pending:
+                    return result
+            time.sleep(0.5)
+        raise PairError("未收到 SignOs 回应。请确认已安装支持 Mac 配对的版本并保持解锁、前台和 USB 连接。")
+
+    data = pairing_record(udid)
+    print("正在打开 SignOs，请保持设备解锁，必要时允许本地网络访问。", flush=True)
+    url = f"signos://pair-mac/{session}/{len(data)}"
+    if not devicectl("process", "launch", "--device", udid, "--payload-url", url, APP):
+        raise PairError("无法打开 SignOs。请检查安装状态、设备信任、开发者模式和 Xcode。")
+    result = wait_for_result(None, 25)
+    if result == b"ok":
+        raise PairError("收到意外的配对回应，未传输文件。")
+    if result == b"ready":
+        if select_device(usbmux("ListDevices")["DeviceList"]) != udid:
+            raise PairError("USB 设备已变化，已取消。")
+        path = folder / "pair"
+        try:
+            path.write_bytes(data)
+            if not devicectl("copy", "to", *target, "--source", str(path), "--destination", base + ".plist"):
+                raise PairError("无法写入 SignOs 临时目录，请检查 USB 连接和应用权限。")
+        finally:
+            path.unlink(missing_ok=True)
+        print("已传输，正在由 iPhone 验证免 VPN 直连…", flush=True)
+        result = wait_for_result(b"ready", 45)
+    if result != b"ok":
+        raise PairError({
+            b"busy": "请解锁 SignOs，等待正在运行的签名或安装结束后重试。",
+            b"network": "请连接 Wi-Fi 或开启个人热点，允许 SignOs 访问本地网络后重试。",
+            b"verify": "直连验证失败。请检查访达的 Wi-Fi 同步、设备信任和本地网络权限。",
+            b"keychain": "SignOs 未能保存配对，请检查设备解锁状态和签名权限。",
+        }.get(result, "配对未完成，请保持 SignOs 在前台并重试。"))
+    print("配对成功。SignOs 已验证本机直连，并将 Lockdown 配对保存到钥匙串。")
+
+
+def main():
+    argparse.ArgumentParser(description=__doc__, epilog="需要完整 Xcode、开发者模式和访达 Wi-Fi 同步。").parse_args()
+    if sys.platform != "darwin":
+        raise PairError("请在 Mac 上运行。")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="signos-pair-", dir="/private/tmp") as folder:
+        pair(select_device(usbmux("ListDevices")["DeviceList"]), Path(folder))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except PairError as exc:
+        sys.exit(str(exc))
+    except KeyboardInterrupt:
+        sys.exit("已停止等待，请在 SignOs 确认配对状态。")
+    except (OSError, ValueError, KeyError, struct.error, plistlib.InvalidFileException, subprocess.TimeoutExpired):
+        sys.exit("无法完成配对。请检查 Xcode、USB 连接和设备信任后重试。")

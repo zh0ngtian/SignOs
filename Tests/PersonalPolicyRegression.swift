@@ -85,7 +85,39 @@ import Foundation
         precondition(files.fileExists(atPath: outside.path))
     }
 
-    static func main() throws {
+    private static func checkMacPairing() async throws {
+        let id = UUID().uuidString.lowercased()
+        let path = "signos://pair-mac/\(id)"
+        for invalid in ["https://pair-mac/\(id)/10", "signos://pair-mac/bad/10",
+                        path, path + "/0", path + "/1048576", path + "/20/extra"] {
+            precondition(MacPairingRequest(URL(string: invalid)!) == nil)
+        }
+        let request = MacPairingRequest(URL(string: path + "/4")!)!
+        precondition(request.file.path.hasSuffix("/SignOsMacPairing/\(id).plist"))
+        precondition(request.receipt.path.hasSuffix("/SignOsMacPairing/\(id).status"))
+        try FileManager.default.createDirectory(at: MacPairingRequest.directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: request.receipt) }
+        try Data("ab".utf8).write(to: request.file)
+        let pending = Task { try await request.receive() }
+        try await Task.sleep(for: .milliseconds(150))
+        let status = try String(contentsOf: request.receipt, encoding: .utf8)
+        precondition(status == "ready")
+        try Data("abcd".utf8).write(to: request.file)
+        let bytes = try await pending.value
+        precondition(bytes == Data("abcd".utf8))
+        precondition(!FileManager.default.fileExists(atPath: request.file.path))
+        try Data("ab".utf8).write(to: request.file)
+        let interrupted = Task { try await request.receive() }
+        interrupted.cancel()
+        do {
+            _ = try await interrupted.value
+            preconditionFailure("Cancelled pairing should not import incomplete data")
+        } catch is CancellationError {}
+        precondition(!FileManager.default.fileExists(atPath: request.file.path))
+    }
+
+    static func main() async throws {
+        try await checkMacPairing()
         try checkPickerCopies()
         try checkRemotePairingExport()
         let now = Date(timeIntervalSince1970: 2_000_000_000)

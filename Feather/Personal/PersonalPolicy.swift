@@ -160,6 +160,45 @@ enum RemotePairingExport {
     }
 }
 
+struct MacPairingRequest {
+    static let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SignOsMacPairing", isDirectory: true)
+    let file: URL
+    let receipt: URL
+    let size: Int
+
+    init?(_ url: URL) {
+        let parts = url.pathComponents
+        guard url.scheme == "signos", url.host == "pair-mac", parts.count == 3,
+            let id = UUID(uuidString: parts[1]), let size = Int(parts[2]),
+            (1..<1_048_576).contains(size)
+        else { return nil }
+        let base = Self.directory.appendingPathComponent(id.uuidString.lowercased())
+        file = base.appendingPathExtension("plist")
+        receipt = base.appendingPathExtension("status")
+        self.size = size
+    }
+
+    func respond(_ status: String) throws {
+        try FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
+        try Data(status.utf8).write(to: receipt, options: .atomic)
+    }
+
+    func receive() async throws -> Data {
+        defer { try? FileManager.default.removeItem(at: file) }
+        try respond("ready")
+        for _ in 0..<150 {
+            if let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+                attrs[.type] as? FileAttributeType == .typeRegular, attrs[.size] as? Int == size
+            {
+                return try LockdownImport.readPickerCopy(file)
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw PersonalFailure("未收到 Mac 发送的配对文件，请检查 USB 连接后重试。")
+    }
+}
+
 enum LockdownImport {
     // Only the system picker's temporary copy belongs to us. Never remove a provider's original.
     static func readPickerCopy(_ url: URL) throws -> Data {

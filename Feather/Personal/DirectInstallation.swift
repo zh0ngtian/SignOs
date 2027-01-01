@@ -19,10 +19,19 @@ final class DirectInstallation: ObservableObject {
     }
 
     private init() {
+        // A previous process may have been killed during USB transfer.
+        try? FileManager.default.removeItem(at: MacPairingRequest.directory)
         monitor.start(queue: DispatchQueue(label: "SignOs.personal.network"))
     }
 
+    private var pairingFromMac = false
+    private var pairingRevision = UUID()
+
     func handle(_ url: URL) -> Bool {
+        if let request = MacPairingRequest(url) {
+            Task { await pairFromMac(request) }
+            return true
+        }
         guard let waiting, url.host?.lowercased() == "hotspot", url.scheme?.lowercased() == scheme,
             let parsed = HotspotLink.callback(url, token: waiting, scheme: scheme)
         else { return false }
@@ -95,6 +104,7 @@ final class DirectInstallation: ObservableObject {
 
     func removePair() throws {
         try PersonalKeychain.write(nil, "lockdown")
+        pairingRevision = UUID()
         hasImportedPair = false
         installationQuery = UUID()
         installedApplications = .init()
@@ -106,11 +116,68 @@ final class DirectInstallation: ObservableObject {
         }.value
         // Use the same parser as a real connection, without opening a session.
         _ = try await PersonalBridge.request("validatePair", ["pair": bytes.base64EncodedString()])
+        try savePair(bytes)
+        status = "已导入，请测试直连"
+    }
+
+    private func savePair(_ bytes: Data) throws {
         try PersonalKeychain.write(bytes, "lockdown")
+        pairingRevision = UUID()
         hasImportedPair = true
         installationQuery = UUID()
         installedApplications = .init()
-        status = "已导入，请测试直连"
+    }
+
+    private func pairFromMac(_ request: MacPairingRequest) async {
+        guard !pairingFromMac else {
+            try? request.respond("busy")
+            return
+        }
+        pairingFromMac = true
+        var result = "busy"
+        defer {
+            pairingFromMac = false
+            try? request.respond(result)
+        }
+        let revision = pairingRevision
+        func available() -> Bool {
+            !locked && UIApplication.shared.applicationState == .active && revision == pairingRevision
+                && !installing && waiting == nil && !PersonalSigning.shared.busy
+                && AutoSignManager.shared.currentJob == nil
+        }
+        for _ in 0..<180 {
+            if available() { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard available() else { return }
+        guard !addresses().isEmpty else {
+            result = "network"
+            return
+        }
+        do {
+            result = "transfer"
+            status = "正在接收 Mac 配对…"
+            let bytes = try await request.receive()
+            result = "busy"
+            guard available() else {
+                status = "配对已中断，请解锁并在 Mac 上重试"
+                return
+            }
+            result = "verify"
+            status = "正在验证 Mac 配对…"
+            _ = try await probe(pair: bytes.base64EncodedString(), hosts: addresses())
+            guard available() else {
+                result = "busy"
+                status = "配对状态已变化，请在 Mac 上重试"
+                return
+            }
+            result = "keychain"
+            try savePair(bytes)
+            result = "ok"
+            status = "Mac 配对完成，直连测试通过"
+        } catch {
+            status = "Mac 配对失败。\(error.localizedDescription)"
+        }
     }
 
     struct Connection {
@@ -180,6 +247,10 @@ final class DirectInstallation: ObservableObject {
                 throw PersonalFailure("连接助手已运行，但本机还没有直连地址。请确认已打开“允许其他人加入”，并保持无线局域网开关开启。")
             }
         }
+        return try await probe(pair: pair, hosts: hosts)
+    }
+
+    private func probe(pair: String, hosts: [String]) async throws -> Connection {
         var failure: Error = PersonalFailure("请接入 Wi-Fi 或打开个人热点，并保持无线局域网开关开启")
         for host in hosts {
             try Task.checkCancellation()
