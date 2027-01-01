@@ -84,6 +84,25 @@ struct AboutView: View {
 				.animation(.smooth, value: _handleCopied)
 			}
 
+			Section {
+				DisclosureGroup {
+					VStack(alignment: .leading, spacing: 12) {
+						Text("用 Mac 为 SignOs 主应用配置免 VPN 直连，无需 iLoader。")
+						Text("1. 在 Mac 上安装完整的 Xcode 26 或更高版本。用数据线只连接要配对的 iPhone，解锁并按提示信任。")
+						Text("2. 在访达中选择 iPhone，在“通用”中勾选“接入 Wi-Fi 时显示此 iPhone”并点“应用”。在 iPhone 上开启开发者模式，连接 Wi-Fi 或开启个人热点。")
+						Text("3. 在 Mac 终端进入 SignOs 仓库根目录，运行以下命令。已安装命令时可直接运行 `signos-pair`。")
+						Text(verbatim: "./scripts/signos-pair")
+							.font(.body.monospaced())
+							.textSelection(.enabled)
+						Text("4. 保持 SignOs 在前台并解锁，允许访问本地网络。终端显示“配对成功”后即可拔线。")
+						Text("在“设置 → 安装与设备连接”中选择“免 VPN 直连”，轻点“测试直连”即可验证。")
+					}
+					.font(.subheadline)
+				} label: {
+					Label("Mac 一键配对", systemImage: "terminal")
+				}
+			}
+
 			NBSection(.localized("Thanks To")) {
 				ForEach(_credits, id: \.github) { credit in
 					_credit(name: credit.name, desc: credit.desc, github: credit.github)
