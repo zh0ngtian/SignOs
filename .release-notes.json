@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "e7e5e6e6-fb41-4145-93db-64226e8f1d30",
+  "batchId": "e5db3d7a-2b01-4e2e-9b1f-fa239137a00b",
   "language": "zh-Hans",
-  "version": "1.1.49",
-  "buildNumber": "71",
+  "version": "1.1.50",
+  "buildNumber": "72",
   "tasks": [
     {
-      "id": "signos-refresh-speed-20270101",
-      "sha": "d7561b0aff659b70b260530d4c2ae0ea8ecca896",
+      "id": "signos-mac-pair-20270101-215655",
+      "sha": "a500a7c5b0c2b3bf2bdd6d2d362ad49d0d9a2a9f",
       "changes": [
-        "优化「软件源」和「应用」页下拉刷新速度：聚合源改为单次批量强制同步（旧版聚合源自动回退为有限并发逐条同步），并采用渐进式轮询间隔。",
-        "修复任一订阅进入延后重试（retrying）时下拉刷新长时间卡住等待超时的问题。",
-        "软件源列表刷新、源内应用列表刷新与应用更新检查改为有界并发拉取并在后台线程解码，刷新时跳过已禁用源，减少多源串行等待。"
+        "新增 Mac 命令行助手 signos-pair，通过 USB 将已信任的 iPhone 与 SignOs 主应用配对，配置免 VPN 直连时无需 iLoader 或手动传文件。",
+        "SignOs 会先核对设备身份并测试直连，通过后才将 Lockdown 配对保存到钥匙串。验证失败时保留原配对，并清理临时文件。",
+        "更新「如何生成 Lockdown 配对文件？」指南，分开说明 Mac 一键配对和 iLoader 手动导入步骤，支持选中并复制终端命令。"
       ]
     }
   ]
