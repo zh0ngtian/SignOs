@@ -2,6 +2,11 @@ import Foundation
 
 final class SubscriptionFixtureProtocol: URLProtocol {
     static var revision = 0
+    static var supportsBatch = false
+    static var paths: [String] = []
+    static var polledIDs: [String] = []
+    static var refreshRequired = false
+    static var loseBatch = false
     static var entries: [[String: Any]] = []
     static var writes: [[String: Any]] = []
     static var failPattern: String?
@@ -34,12 +39,20 @@ final class SubscriptionFixtureProtocol: URLProtocol {
             client!.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: object))
             client!.urlProtocolDidFinishLoading(self)
         }
+        Self.paths.append(request.url!.path)
         if request.url!.path == "/api/catalog" {
             if Self.failRefresh { respond(["error": ["code": "UNAVAILABLE", "message": "刷新失败"]], status: 503); return }
-            respond(["revision": Self.revision, "settings": ["id": "test", "identifier": "test.source", "name": "Test", "description": ""], "entries": Self.entries])
+            respond(["revision": Self.revision, "supportsBatchSubscriptions": Self.supportsBatch, "settings": ["id": "test", "identifier": "test.source", "name": "Test", "description": ""], "entries": Self.entries])
             return
         }
         let body = try! JSONSerialization.jsonObject(with: request.httpBody ?? request.httpBodyStream!.readData()) as! [String: Any]
+        if request.url!.path == "/api/entries/status" {
+            Self.polledIDs = body["ids"] as! [String]
+            if Self.refreshRequired { respond(["refresh": true]); return }
+            let selected = Self.entries.filter { Self.polledIDs.contains($0["id"] as! String) }
+            respond(["entries": selected.reversed().map { $0 }, "revision": Self.revision, "identifier": "test.source"])
+            return
+        }
         if request.url!.path == "/api/discover" {
             let config = body["config"] as? [String: Any]
             if (config?["repository"] as? String)?.contains("ipa-archive") == true {
@@ -56,6 +69,21 @@ final class SubscriptionFixtureProtocol: URLProtocol {
             return
         }
         precondition(body["revision"] as! Int == Self.revision, "Each write must use the last returned revision")
+        if request.url!.path == "/api/entries/batch" {
+            let configs = body["configs"] as! [[String: Any]]
+            let created: [[String: Any]] = configs.map { config in
+                ["id": UUID().uuidString, "revision": 1, "config": config,
+                 "published": false, "history": [], "status": "queued"]
+            }
+            Self.entries += created
+            Self.revision += 1
+            if Self.loseBatch {
+                client!.urlProtocol(self, didFailWithError: URLError(.timedOut))
+                return
+            }
+            respond(["revision": Self.revision, "entries": created], status: 201)
+            return
+        }
         if request.url!.lastPathComponent == "confirm" {
             let id = request.url!.deletingLastPathComponent().lastPathComponent
             let index = Self.entries.firstIndex { $0["id"] as? String == id }!
@@ -249,6 +277,35 @@ struct CloudSourceSubscriptionRegression {
         precondition(savedArchive.map(\.config.tagPrefix) == ["quantumult-x-", "bilibili-inter-"])
         precondition(savedArchive.map(\.config.assetPattern) == ["Quantumult.X_*.ipa", "Bilibili_*.ipa"])
 
-        print("CloudSourceSubscriptionRegression passed: ordered IDs, independent confirmation, sequential revisions, partial retry, lost response, multi-app tagPrefix inference and refresh failure")
+        typealias Fixture = SubscriptionFixtureProtocol
+        Fixture.finishParsing()
+        Fixture.supportsBatch = true
+        await store.refresh()
+        Fixture.paths = []
+        let batch = await store.save(configurations: configs)
+        precondition(Fixture.paths == ["/api/entries/batch"])
+        precondition(batch == store.snapshot!.entries.suffix(2).map(\.id))
+        let priorCount = store.snapshot!.entries.count
+        Fixture.finishParsing()
+        Fixture.revision += 2
+        let start = Date()
+        await store.pollSubscriptions()
+        precondition(Date().timeIntervalSince(start) >= 0.28 && Date().timeIntervalSince(start) < 2)
+        precondition(Fixture.paths == ["/api/entries/batch", "/api/entries/status"])
+        precondition(Fixture.polledIDs == batch && store.snapshot!.entries.count == priorCount)
+        precondition(store.snapshot!.entries.suffix(2).map(\.id) == batch)
+        precondition(store.snapshot!.entries.suffix(2).allSatisfy { $0.status == "ready" && $0.current != nil })
+        await store.confirm(store.snapshot!.entries.last!)
+        precondition(store.snapshot!.entries.last!.published)
+        Fixture.loseBatch = true
+        let restored = await store.save(configurations: configs)
+        precondition(restored == store.snapshot!.entries.suffix(2).map(\.id) && store.errorMessage == nil)
+        Fixture.finishParsing()
+        Fixture.refreshRequired = true
+        await store.pollSubscriptions()
+        precondition(Fixture.paths.suffix(2) == ["/api/entries/status", "/api/catalog"])
+        precondition(store.snapshot!.entries.allSatisfy { !$0.isWorking })
+
+        print("CloudSourceSubscriptionRegression passed: batch creation, status polling, recovery, ordered IDs, independent confirmation, sequential revisions, partial retry, lost response, multi-app tagPrefix inference and refresh failure")
     }
 }

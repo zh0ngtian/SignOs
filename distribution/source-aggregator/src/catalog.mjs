@@ -12,7 +12,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical) : value &
 const now = () => new Date().toISOString();
 const HISTORY_LIMIT = 20;
 const SYNC_CONCURRENCY = 6;
-const MAX_ALARM_BATCHES = 8;
+const MAX_ALARM_JOBS = 48;
 const terminal = new Set(['succeeded', 'failed', 'superseded']);
 const ICON_EXTRACTION_VERSION = 1;
 const tokenHash = async token => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)))].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -88,7 +88,7 @@ export class Catalog extends DurableObject {
   enqueue(entry) {
     if (entry.config.paused) return false;
     if (this.data.jobs.some(j => j.entryId === entry.id && j.entryRevision === entry.revision && !terminal.has(j.status))) return false;
-    const job = { id: crypto.randomUUID(), entryId: entry.id, entryRevision: entry.revision, status: 'queued', attempts: 0, createdAt: now(), nextAt: Date.now() + 50 };
+    const job = { id: crypto.randomUUID(), entryId: entry.id, entryRevision: entry.revision, status: 'queued', attempts: 0, createdAt: now(), nextAt: Date.now() };
     this.data.jobs.push(job);
     entry.status = 'queued'; entry.error = null;
     return true;
@@ -224,7 +224,7 @@ export class Catalog extends DurableObject {
       }
       if (!path.startsWith('/api/')) return json({ error: { code: 'NOT_FOUND', message: '接口不存在' } }, 404);
       if (!await this.authorized(request)) return json({ error: { code: 'UNAUTHORIZED', message: '管理 Token 无效或已撤销' } }, 401);
-      if (method === 'GET' && path === '/api/catalog') return json({ revision: this.data.revision, settings: this.data.settings, entries: this.data.entries.map(sourceEntry), jobs: this.data.jobs });
+      if (method === 'GET' && path === '/api/catalog') return json({ revision: this.data.revision, supportsBatchSubscriptions: true, settings: this.data.settings, entries: this.data.entries.map(sourceEntry), jobs: this.data.jobs });
       if (method === 'GET' && path === '/api/export') {
         // Metadata is included as evidence, but restore reparses it before publication.
         this.data.backupKey ??= crypto.randomUUID() + crypto.randomUUID();
@@ -246,13 +246,42 @@ export class Catalog extends DurableObject {
         const candidates = await discoverCandidates(config, this.env, this.ctx.storage);
         return json({ candidates });
       }
-      if (path === '/api/entries' && method === 'POST') {
+      if (path === '/api/entries/status' && method === 'POST') {
+        const { ids, revision } = body;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 200 || new Set(ids).size !== ids.length || !Number.isSafeInteger(revision)) {
+          throw new SourceError('INVALID_BODY', '订阅列表或修订号无效', 400);
+        }
+        const selected = ids.map(id => this.data.entries.find(e => e.id === id));
+        // A partial snapshot must never acknowledge edits to unrelated entries.
+        const changes = selected.filter(e => e?.resultRevision > revision).length;
+        if (selected.includes(undefined) || revision + changes !== this.data.revision) return json({ refresh: true });
+        const entries = selected.map(entry => {
+          const result = sourceEntry({ ...entry, history: [] });
+          if (!result.current) return result;
+          const { metadata, downloadURL, date, inspectedAt, inspection, privateAsset, iconURL } = result.current;
+          const { fullBytes, downloadedBytes, crc32, plistFormat, icon } = inspection;
+          return { ...result, current: { metadata, downloadURL, date, inspectedAt, privateAsset, iconURL,
+            inspection: { fullBytes, downloadedBytes, crc32, plistFormat, icon } } };
+        });
+        return json({ identifier: this.data.settings.identifier, revision: this.data.revision, entries }, 200, { 'Cache-Control': 'private, no-store', Vary: 'Authorization' });
+      }
+      if (method === 'POST' && (path === '/api/entries' || path === '/api/entries/batch')) {
         this.checkRevision(body);
-        if (this.data.entries.length >= 200) throw new SourceError('ENTRY_LIMIT', '软件源最多支持 200 个订阅');
+        const batch = path.endsWith('/batch');
+        const configs = batch ? body.configs : [body.config];
+        if (!Array.isArray(configs) || !configs.length) throw new SourceError('INVALID_BODY', '请至少选择一个订阅', 400);
+        if (this.data.entries.length + configs.length > 200) throw new SourceError('ENTRY_LIMIT', '软件源最多支持 200 个订阅');
         if (body.metadata || body.current) throw new SourceError('MANUAL_METADATA_DISABLED', '应用元信息只能自动解析');
-        const entry = { id: crypto.randomUUID(), revision: 1, config: subscription(body.config), published: false, current: null, history: [], status: 'pending', error: null, createdAt: now() };
-        this.data.entries.push(entry); this.data.revision++; await this.save(); await this.schedule(entry);
-        return json({ entry: sourceEntry(entry), revision: this.data.revision }, 201);
+        const entries = configs.map(config => ({
+          id: crypto.randomUUID(), revision: 1, config: subscription(config ?? {}), published: false,
+          current: null, history: [], status: 'pending', error: null, createdAt: now(),
+        }));
+        this.data.entries.push(...entries);
+        const revision = ++this.data.revision;
+        for (const entry of entries) this.enqueue(entry);
+        await this.save();
+        await this.nextAlarm();
+        return json({ ...(batch ? { entries } : { entry: entries[0] }), revision }, 201, { 'Cache-Control': 'private, no-store', Vary: 'Authorization' });
       }
       if (match) {
         const entry = this.entry(match[1]);
@@ -275,7 +304,7 @@ export class Catalog extends DurableObject {
             const downloadURL = publicURL(version.downloadURL);
             if (!Number.isFinite(Date.parse(version.date)) || typeof version.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(version.sha256)) throw new SourceError('INVALID_HISTORY', '历史地址、日期或 SHA-256 无效');
             if ([entry.current, ...entry.history].some(v => v.downloadURL === downloadURL) || this.data.jobs.some(j => j.entryId === entry.id && j.version?.downloadURL === downloadURL && !terminal.has(j.status))) continue;
-            this.data.jobs.push({ id: crypto.randomUUID(), entryId: entry.id, entryRevision: entry.revision, kind: 'history', version: { downloadURL, date: version.date, sha256: version.sha256 }, status: 'queued', attempts: 0, createdAt: now(), nextAt: Date.now() + 50 });
+            this.data.jobs.push({ id: crypto.randomUUID(), entryId: entry.id, entryRevision: entry.revision, kind: 'history', version: { downloadURL, date: version.date, sha256: version.sha256 }, status: 'queued', attempts: 0, createdAt: now(), nextAt: Date.now() });
           }
           await this.save(); await this.nextAlarm(); return json({ accepted: true }, 202);
         }
@@ -358,7 +387,7 @@ export class Catalog extends DurableObject {
         if (reason.retryable && job.attempts < 3) {
           job.status = 'queued'; job.nextAt = Date.now() + Math.min(60000 * 2 ** (job.attempts - 1), 300000); live.status = 'retrying';
         } else { job.status = 'failed'; job.finishedAt = now(); live.status = 'failed'; }
-        this.data.revision++;
+        live.resultRevision = ++this.data.revision;
       } else Object.assign(job, { status: 'superseded', finishedAt: now() });
     };
     if (settled.status === 'rejected') { applyError(settled.reason); return; }
@@ -375,7 +404,7 @@ export class Catalog extends DurableObject {
           }
           live.history.sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
           live.history = live.history.slice(0, HISTORY_LIMIT);
-          Object.assign(job, { status: 'succeeded', finishedAt: now() }); this.data.revision++;
+          Object.assign(job, { status: 'succeeded', finishedAt: now() }); live.resultRevision = ++this.data.revision;
           live.status = live.published ? 'succeeded' : 'ready';
         }
         return;
@@ -404,44 +433,55 @@ export class Catalog extends DurableObject {
         }
         live.lastSuccessAt = now(); live.error = null; live.status = live.published ? 'succeeded' : 'ready';
         Object.assign(job, { status: 'succeeded', finishedAt: now() });
-        this.data.revision++;
+        live.resultRevision = ++this.data.revision;
       }
     } catch (error) { applyError(error); }
   }
 
   async alarm() {
-    for (let round = 0; round < MAX_ALARM_BATCHES; round++) {
-      const currentTime = Date.now();
-      const due = this.data.jobs.filter(j => !terminal.has(j.status) && j.nextAt <= currentTime);
-      if (!due.length) break;
-      const batch = [];
-      let dirty = false;
-      for (const job of due) {
-        const entry = this.data.entries.find(e => e.id === job.entryId);
-        if (!entry || entry.revision !== job.entryRevision || entry.config.paused) {
-          Object.assign(job, { status: 'superseded', finishedAt: now() }); dirty = true; continue;
+    // Only one alarm runs at a time. Wake it on enqueue as well as on completion.
+    const running = new Map();
+    let started = 0;
+    try {
+      for (;;) {
+        const wake = new Promise(resolve => { this.wake = resolve; });
+        const batch = [];
+        let dirty = false;
+        for (const job of this.data.jobs) {
+          if (running.size >= SYNC_CONCURRENCY || started >= MAX_ALARM_JOBS) break;
+          if (terminal.has(job.status) || job.nextAt > Date.now() || running.has(job.entryId)) continue;
+          const entry = this.data.entries.find(e => e.id === job.entryId);
+          dirty = true;
+          if (!entry || entry.revision !== job.entryRevision || entry.config.paused) {
+            Object.assign(job, { status: 'superseded', finishedAt: now() });
+            continue;
+          }
+          job.status = 'running'; job.attempts++; job.nextAt = Date.now() + 300000;
+          entry.status = 'parsing';
+          batch.push({ job, config: structuredClone(entry.config), current: structuredClone(entry.current) });
+          running.set(job.entryId, null);
+          started++;
         }
-        if (batch.length >= SYNC_CONCURRENCY) break;
-        job.status = 'running'; job.attempts++; job.nextAt = Date.now() + 300000;
-        entry.status = 'parsing'; dirty = true;
-        batch.push({ job, config: structuredClone(entry.config), current: entry.current ? structuredClone(entry.current) : null });
-      }
-      if (!batch.length) {
         if (dirty) await this.save();
-        continue;
-      }
-      await this.save();
-      await this.ctx.storage.setAlarm(Math.min(...batch.map(item => item.job.nextAt)));
-      // First inspections can be confirmed independently. Keep existing updates
-      // and history imports in queue order and save those in one write.
-      const groups = batch.filter(item => !item.current).map(item => [item]);
-      const updates = batch.filter(item => item.current);
-      if (updates.length) groups.push(updates);
-      await Promise.all(groups.map(async group => {
-        const results = await Promise.allSettled(group.map(item => this.executeJob(item)));
-        for (let i = 0; i < group.length; i++) this.applyJobResult(group[i].job, results[i]);
+        if (!running.size) break;
+        if (batch.length) {
+          await this.ctx.storage.setAlarm(Math.min(...this.data.jobs.filter(j => j.status === 'running').map(j => j.nextAt)));
+          for (const item of batch) {
+            const { job } = item;
+            running.set(job.entryId, this.executeJob(item).then(
+              value => ({ job, status: 'fulfilled', value }),
+              reason => ({ job, status: 'rejected', reason }),
+            ));
+          }
+        }
+        const result = await Promise.race([wake, ...running.values()]);
+        if (!result) continue;
+        running.delete(result.job.entryId);
+        this.applyJobResult(result.job, result);
         await this.save();
-      }));
+      }
+    } finally {
+      this.wake = null;
     }
     await this.nextAlarm();
   }
@@ -466,6 +506,7 @@ export class Catalog extends DurableObject {
   }
 
   async nextAlarm() {
+    if (this.wake) { this.wake(); return; }
     const pending = this.data.jobs.filter(j => !terminal.has(j.status));
     if (pending.length) await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, Math.min(...pending.map(j => j.nextAt))));
     else await this.ctx.storage.deleteAlarm();

@@ -327,10 +327,14 @@ xcrun swiftc Feather/Backend/CloudSource/CloudSourceModels.swift \
 成功后可直接核对应用信息并逐项点击“确认添加到软件源”，失败时可在原处重试。关闭弹窗不会
 自动发布，稍后仍可从订阅详情继续确认。同 Bundle ID 的
 不同变体继续按订阅 ID 区分。自动生成的规则若会命中其他附件，则保留精确文件名，需按实际
-命名方式调整后续匹配规则。批量添加失败时保留已成功的项目，重试只提交剩余选择；请求超时
-后能成功刷新远端目录时，也会核对该次请求是否已经创建订阅。
+命名方式调整后续匹配规则。
 
-手动完整回归还包含 `CloudSourceSubscriptionRegression`，覆盖独立附件规则、修订号连续写入、
+支持批量接口的软件源会一次校验并创建所有选中的订阅。配置无效或超过订阅上限时整批不写入。
+解析期间只查询仍在处理的订阅，首次间隔 300 毫秒，之后依次为 500、800、1200 毫秒，最长 2 秒。
+其他设备修改目录时会重新拉取完整清单。旧服务仍逐项添加并刷新完整清单，部分失败时保留已成功的项目，
+重试只提交剩余选择。请求超时后会尝试刷新目录，按新增订阅和配置核对创建结果。
+
+手动完整回归还包含 `CloudSourceSubscriptionRegression`，覆盖批量创建、按 ID 查询状态、旧服务修订号连续写入、
 目录重排后的逐项确认、部分失败重试、响应丢失和目录刷新失败。可单独运行：
 
 ```sh
@@ -338,6 +342,7 @@ xcrun swiftc Feather/Utilities/CloudSourceAssetRule.swift \
   Feather/Backend/CloudSource/CloudSourceModels.swift \
   Feather/Backend/CloudSource/CloudSourceStore.swift \
   Feather/Backend/CloudSource/CloudSourceCredentials.swift \
+  Feather/Backend/CloudSource/CloudSourceAuth.swift \
   Tests/CloudSourceSubscriptionRegression.swift -o /tmp/signos-subscription-regression
 /tmp/signos-subscription-regression
 rm /tmp/signos-subscription-regression

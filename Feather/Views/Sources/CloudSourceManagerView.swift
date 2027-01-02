@@ -114,10 +114,9 @@ struct CloudSourceManagerView: View {
                 token = saved
                 await store.connect(address: activeManagementAddress, token: saved, expectedIdentifier: source.identifier)
             }
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                if store.snapshot?.entries.contains(where: \.isWorking) == true { await store.refresh() }
-            }
+        }
+        .task(id: store.workingIDs) {
+            await store.pollSubscriptions()
         }
     }
 

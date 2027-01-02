@@ -149,6 +149,36 @@ test('Durable catalog publishes only parsed apps, preserves old versions on fail
     assert.equal(changedEntry.history.length, 1);
     assert.deepEqual(ipaRequests, [{ url: changedEntry.current.downloadURL, method: 'GET', range: 'bytes=-65557' }]);
     assert.equal((await call('/api/entries', 'POST', { revision: changed.revision, config: { kind: 'url', url: 'https://fixtures.example/App.ipa' }, metadata: { name: 'fake' } })).data.error.code, 'MANUAL_METADATA_DISABLED');
+    const batchPath = '/api/entries/batch', statusPath = '/api/entries/status';
+    const configs = ['one', 'two'].map(name => ({ kind: 'url', url: `https://fixtures.example/${name}.ipa` }));
+    const revision = changed.revision;
+    // Auth rejects before reading the body. Avoid reusing a socket closed by workerd.
+    for (const path of [batchPath, statusPath]) {
+      const denied = await mf.dispatchFetch(`https://source.example${path}`, {
+        method: 'POST', headers: { Authorization: 'Bearer invalid', 'Content-Type': 'application/json', Connection: 'close' },
+        body: JSON.stringify({ revision, configs, ids: [id] }),
+      });
+      assert.equal(denied.status, 401);
+      assert.equal((await denied.json()).error.code, 'UNAUTHORIZED');
+    }
+    assert.equal((await call(batchPath, 'POST', { revision, configs: [configs[0], { kind: 'url', url: 'bad' }] })).status, 422);
+    assert.equal((await call(batchPath, 'POST', { revision, configs: Array(200).fill(configs[0]) })).data.error.code, 'ENTRY_LIMIT');
+    const beforeBatch = (await call('/api/catalog')).data;
+    assert.equal(beforeBatch.supportsBatchSubscriptions, true);
+    assert.equal(beforeBatch.entries.length, changed.entries.length);
+    const batch = await call(batchPath, 'POST', { revision, configs });
+    assert.equal(batch.status, 201);
+    assert.deepEqual(batch.data.entries.map(e => e.config.url), configs.map(c => c.url));
+    assert.equal(batch.data.revision, revision + 1);
+    assert.equal((await call(batchPath, 'POST', { revision, configs })).status, 409);
+    for (const entry of batch.data.entries) await waitFor(entry.id, 'ready');
+    const ids = batch.data.entries.map(e => e.id);
+    const status = await call(statusPath, 'POST', { ids, revision: batch.data.revision });
+    assert.equal(status.status, 200);
+    assert.deepEqual(status.data.entries.map(e => e.id), ids);
+    assert.ok(status.data.entries.every(e => e.status === 'ready' && e.current.metadata.name && !e.current.inspection.requests && !e.history.length));
+    assert.equal(status.data.jobs, undefined);
+    assert.equal((await call(statusPath, 'POST', { ids: [id], revision })).data.refresh, true, 'do not advance over unrelated changes');
     const backup = (await call('/api/export')).data;
     assert.equal(JSON.stringify(backup).includes(token), false);
     const beforeRestore = (await call('/api/catalog')).data;
@@ -182,6 +212,8 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
   let activeProbes = 0;
   let maxConcurrentProbes = 0;
   const slow = Promise.withResolvers();
+  const slots = Array.from({ length: 7 }, () => Promise.withResolvers());
+  const started = [];
   const mf = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: '/worker',
     modules: [
@@ -210,6 +242,11 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
         ], { headers: { ETag: '"v1-etag"' } });
       }
       if (url.pathname === '/slow.ipa') await slow.promise;
+      if (url.pathname.startsWith('/slot-')) {
+        const index = Number(url.pathname.slice(6, 7));
+        started.push(index);
+        await slots[index].promise;
+      }
       if (request.method === 'HEAD') {
         activeProbes++;
         maxConcurrentProbes = Math.max(maxConcurrentProbes, activeProbes);
@@ -276,7 +313,29 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
     assert.equal(restored.status, 200);
     const state = await waitAll(['parsing', 'ready']);
     assert.equal((await call(`/api/entries/${entries[1].id}/confirm`, 'POST', { revision: state.revision })).status, 200);
+    const later = await call('/api/entries', 'POST', {
+      revision: (await call('/api/catalog')).data.revision,
+      config: { kind: 'url', url: 'https://fixtures.example/later.ipa' },
+    });
+    assert.equal(later.status, 201);
+    await waitAll(['parsing', 'succeeded', 'ready']);
     slow.resolve();
-    await waitAll(['ready', 'succeeded']);
-  } finally { slow.resolve(); await mf.dispose(); }
+    await waitAll(['ready', 'succeeded', 'ready']);
+    const configsAtLimit = slots.map((_, i) => ({ kind: 'url', url: `https://fixtures.example/slot-${i}.ipa` }));
+    const batch = await call('/api/entries/batch', 'POST', {
+      revision: (await call('/api/catalog')).data.revision, configs: configsAtLimit,
+    });
+    assert.equal(batch.status, 201);
+    const initial = ['ready', 'succeeded', 'ready'];
+    await waitAll([...initial, ...Array(6).fill('parsing'), 'queued']);
+    slots[2].resolve();
+    await waitAll([...initial, 'parsing', 'parsing', 'ready', 'parsing', 'parsing', 'parsing', 'parsing']);
+    slots.forEach(slot => slot.resolve());
+    await waitAll([...initial, ...Array(7).fill('ready')]);
+    assert.deepEqual(started.sort(), [0, 1, 2, 3, 4, 5, 6], 'each queued task ran once');
+  } finally {
+    slow.resolve();
+    slots.forEach(slot => slot.resolve());
+    await mf.dispose();
+  }
 });

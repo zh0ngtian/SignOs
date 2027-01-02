@@ -92,7 +92,7 @@ struct CloudSourceEntry: Codable, Identifiable {
     let config: CloudSourceConfiguration
     let published: Bool
     let current: CloudSourceVersion?
-    let history: [CloudSourceVersion]
+    var history: [CloudSourceVersion]
     let status: String
     let error: CloudSourceFailure?
     let lastSuccessAt: String?
@@ -139,9 +139,10 @@ struct CloudSourceSettings: Codable {
 }
 
 struct CloudSourceSnapshot: Codable {
-    let revision: Int
+    var revision: Int
     let settings: CloudSourceSettings
-    let entries: [CloudSourceEntry]
+    var entries: [CloudSourceEntry]
+    let supportsBatchSubscriptions: Bool?
 }
 
 struct CloudSourceCandidate: Codable, Identifiable {

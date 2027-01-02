@@ -97,6 +97,8 @@ SignOs 正式发布会在 GitHub Release 与固定 OTA 回验通过后，通过[
 | GET `/api/catalog` | 订阅、配置修订号、任务和失败原因 |
 | POST `/api/discover` | 读取 GitHub IPA 附件候选 |
 | POST `/api/entries` | 创建订阅并排队解析 |
+| POST `/api/entries/batch` | 提交 `revision` 和 `configs`，按选择顺序返回新建的 `entries` 与一次递增后的修订号 |
+| POST `/api/entries/status` | 提交 `revision` 和 `ids`，仅返回所选订阅的状态、当前版本摘要和修订号 |
 | PATCH/DELETE `/api/entries/<id>` | 修改/删除订阅 |
 | POST `/api/entries/<id>/confirm` | 确认首次解析结果后公开 |
 | POST `/api/entries/<id>/sync`、`/api/sync` | 主动同步（`/api/sync` 传入 `{"force": true}` 时保留 ETag 做条件重查并批量入队） |
@@ -106,6 +108,8 @@ SignOs 正式发布会在 GitHub Release 与固定 OTA 回验通过后，通过[
 | POST `/api/entries/<id>/presentation` | 迁移开发者、简介、图标 |
 | POST `/api/entries/<id>/attest` | 校验 GitHub 全包散列证明 |
 | POST `/api/entries/<id>/history` | 独立解析并导入历史 IPA |
+
+管理清单的 `supportsBatchSubscriptions: true` 表示同时支持批量创建和按 ID 查询。两接口均要求管理 Token。创建前校验整批配置、修订号和 200 项总上限，全部通过才写入。状态响应省略任务、历史内容和 Range 明细，客户端保留本地历史。若订阅已删除或修订号变化无法全部由所查任务解释，服务返回 `{"refresh":true}`，客户端重新读取管理清单。旧客户端仍可使用单项创建接口。
 
 备份含完整性签名，不含 Token。在同一持久实例恢复时保留已验证版本、历史和 ID；文件被修改会拒绝恢复。全新存储实例不能验证旧签名时，仅恢复配置和 ID，重新解析后确认发布；历史版本可通过 `history` 接口重新校验导入。远端发布的应用名称、Bundle ID、版本等不允许手填。客户端「软件源设置 → 本机 Bundle ID」可在无管理 Token 时设置本机签名目标，仅写入设备偏好，不修改远端发布身份，也不进入远端备份。
 
@@ -123,4 +127,4 @@ PNG/CgBI 解压在预期扫描行长度之外保留 64 KiB 的有界缓冲余量
 
 独立 PNG 的 ZIP 压缩输入限制为 2 MiB、解压后 4 MiB；CAR 分别为 8 MiB、16 MiB。位图最大 2048×2048。IPA 主图标超过限额或所有候选编码均不支持时会明确失败。回归覆盖独立 PNG、CgBI、CAR 逻辑图标选择、分块 LZFSE、损坏输入、首次公开、HTTPS 图标路由、更新失败保留，以及不变 IPA 的图标补齐。
 
-任务每次 Alarm 并发处理最多 6 个就绪同步任务（同仓库 Release 列表与可见性请求在内存去重复用），遇到临时故障最多尝试三次。新订阅首次解析完成后独立保存结果，成功即可确认，无需等待同批其他任务。已有版本的更新和历史导入仍按队列顺序批量写入。订阅修改会使旧修订任务失效。首次失败不公开；更新失败保留旧版本。每个订阅最多保存当前版本和 20 个历史版本。暂停不会删除已发布数据。
+每次 Alarm 最多启动 48 个任务，同时执行最多 6 个不同订阅的任务。同仓库共用进行中的 Release 列表和可见性查询。同一订阅的任务串行执行。新任务入队或已有任务结束时，有空位就继续调度就绪任务。每项完成后独立保存结果，首次解析成功即可确认。临时故障最多尝试三次。订阅修改会使旧修订任务失效。首次失败不公开；更新失败保留旧版本。每个订阅最多保存当前版本和 20 个历史版本。暂停不会删除已发布数据。

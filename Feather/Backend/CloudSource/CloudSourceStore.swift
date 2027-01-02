@@ -46,6 +46,45 @@ final class CloudSourceStore {
 
     func refresh() async { await perform { try await self.load() } }
 
+    var workingIDs: [String] { snapshot?.entries.filter(\.isWorking).map(\.id) ?? [] }
+
+    private static let pollIntervalsMs = [300, 500, 800, 1200, 2000]
+
+    func pollSubscriptions() async {
+        var step = 0
+        while !workingIDs.isEmpty {
+            let delay = snapshot?.entries.contains(where: \.isActivelySyncing) == true ? Self.pollIntervalsMs[step] : 2000
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard !Task.isCancelled else { return }
+            await perform { try await self.loadStatus(ids: self.workingIDs) }
+            step = min(step + 1, Self.pollIntervalsMs.count - 1)
+        }
+    }
+
+    private func loadStatus(ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
+        guard var state = snapshot, state.supportsBatchSubscriptions == true else { return try await load() }
+        struct Status: Decodable {
+            let refresh: Bool?
+            let identifier: String?
+            let revision: Int?
+            let entries: [CloudSourceEntry]?
+        }
+        let data = try await request("POST", "/api/entries/status", body: ["ids": ids, "revision": state.revision])
+        let result = try JSONDecoder().decode(Status.self, from: data)
+        guard result.refresh != true, result.identifier == state.settings.identifier,
+              let revision = result.revision, let entries = result.entries,
+              entries.count == ids.count, Set(entries.map(\.id)) == Set(ids) else { return try await load() }
+        let updates = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        for i in state.entries.indices {
+            guard var entry = updates[state.entries[i].id] else { continue }
+            entry.history = state.entries[i].history
+            state.entries[i] = entry
+        }
+        state.revision = revision
+        snapshot = state
+    }
+
     func discover(config: CloudSourceConfiguration) async throws -> [CloudSourceCandidate] {
         struct Result: Decodable { let candidates: [CloudSourceCandidate] }
         let data = try await request("POST", "/api/discover", body: ["config": try object(config)])
@@ -53,6 +92,9 @@ final class CloudSourceStore {
     }
 
     func save(config: CloudSourceConfiguration, entryID: String?) async -> Bool {
+        if entryID == nil, snapshot?.supportsBatchSubscriptions == true {
+            return await save(configurations: [config]).count == 1
+        }
         var succeeded = false
         await perform {
             let path = entryID.map { "/api/entries/\($0)" } ?? "/api/entries"
@@ -63,11 +105,54 @@ final class CloudSourceStore {
         return succeeded
     }
 
-    /// One ID per successful POST in selection order. A malformed success response
+    private func createBatch(_ configs: [CloudSourceConfiguration], state: CloudSourceSnapshot) async throws -> [String?] {
+        struct Batch: Decodable {
+            let revision: Int
+            let entries: [CloudSourceEntry]
+        }
+        let known = Set(state.entries.map(\.id))
+        var acknowledged = false
+        do {
+            let data = try await request("POST", "/api/entries/batch", body: [
+                "revision": state.revision, "configs": try configs.map { try object($0) }
+            ])
+            acknowledged = true
+            let result = try JSONDecoder().decode(Batch.self, from: data)
+            let ids = result.entries.map(\.id)
+            guard ids.count == configs.count, Set(ids).count == ids.count, known.isDisjoint(with: ids) else {
+                throw URLError(.badServerResponse)
+            }
+            var updated = state
+            updated.revision = result.revision
+            updated.entries += result.entries
+            snapshot = updated
+            return ids
+        } catch {
+            let failure = error as NSError
+            if failure.domain == "CloudSource" && (400..<500).contains(failure.code) { throw error }
+            // A lost response may follow an atomic commit. Never replay the POST.
+            if (try? await load()) != nil, let snapshot {
+                let added = snapshot.entries.filter { !known.contains($0.id) }
+                let ids = configs.compactMap { config -> String? in
+                    let matches = added.filter { $0.config.matchesSubscription(config) }
+                    return matches.count == 1 ? matches[0].id : nil
+                }
+                if Set(ids).count == configs.count { return ids }
+            }
+            if acknowledged { return Array(repeating: nil, count: configs.count) }
+            throw error
+        }
+    }
+
+    /// One ID per created subscription in selection order. A malformed success response
     /// still counts as saved even if the catalog cannot recover its ID.
     func save(configurations: [CloudSourceConfiguration]) async -> [String?] {
         var savedIDs: [String?] = []
         await perform {
+            if let state = self.snapshot, state.supportsBatchSubscriptions == true {
+                savedIDs = try await self.createBatch(configurations, state: state)
+                return
+            }
             struct Result: Decodable {
                 struct Entry: Decodable { let id: String }
                 let revision: Int
@@ -150,16 +235,15 @@ final class CloudSourceStore {
 
         try await load()
         let deadline = Date().addingTimeInterval(60)
-        let pollIntervalsMs: [Int] = [300, 500, 800, 1200, 2000]
         var pollStep = 0
         while snapshot?.entries.contains(where: { !$0.config.paused && $0.isActivelySyncing }) == true {
             guard Date() < deadline else {
                 throw NSError(domain: "CloudSource", code: 3, userInfo: [NSLocalizedDescriptionKey: "远端同步尚未完成，请稍后在更新页下拉重试。"])
             }
-            let delayMs = pollIntervalsMs[min(pollStep, pollIntervalsMs.count - 1)]
+            let delayMs = Self.pollIntervalsMs[min(pollStep, Self.pollIntervalsMs.count - 1)]
             pollStep += 1
             try await Task.sleep(for: .milliseconds(delayMs))
-            try await load()
+            try await loadStatus(ids: workingIDs)
         }
         try Task.checkCancellation()
         return snapshot?.entries.filter { !$0.config.paused && ($0.status == "failed" || $0.status == "retrying") }.map {
