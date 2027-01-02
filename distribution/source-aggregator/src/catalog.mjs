@@ -432,9 +432,16 @@ export class Catalog extends DurableObject {
       }
       await this.save();
       await this.ctx.storage.setAlarm(Math.min(...batch.map(item => item.job.nextAt)));
-      const results = await Promise.allSettled(batch.map(item => this.executeJob(item)));
-      for (let i = 0; i < batch.length; i++) this.applyJobResult(batch[i].job, results[i]);
-      await this.save();
+      // First inspections can be confirmed independently. Keep existing updates
+      // and history imports in queue order and save those in one write.
+      const groups = batch.filter(item => !item.current).map(item => [item]);
+      const updates = batch.filter(item => item.current);
+      if (updates.length) groups.push(updates);
+      await Promise.all(groups.map(async group => {
+        const results = await Promise.allSettled(group.map(item => this.executeJob(item)));
+        for (let i = 0; i < group.length; i++) this.applyJobResult(group[i].job, results[i]);
+        await this.save();
+      }));
     }
     await this.nextAlarm();
   }

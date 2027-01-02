@@ -131,7 +131,7 @@ export async function parseIPA(url,transport=fetch,options={}) {
     let q=at+46+nl,end=q+el,found=false;while(q+4<=end){const tag=cv.getUint16(q,true),n=cv.getUint16(q+2,true);q+=4;if(q+n>end)fail('BAD_ZIP64');if(tag===1){let b=q;const read64=()=>{if(b+8>q+n)fail('BAD_ZIP64');const x=safe(Number(cv.getBigUint64(b,true)));b+=8;return x;};if(uncompressed===0xffffffff)uncompressed=read64();if(compressed===0xffffffff)compressed=read64();if(offset===0xffffffff)offset=read64();if(disk===65535){if(b+4>q+n)fail('BAD_ZIP64');disk=cv.getUint32(b,true);}found=true;break;}q+=n;}if(!found)fail('BAD_ZIP64');
    }
    if(disk)fail('MULTIDISK_UNSUPPORTED');
-   const entry={name,flags,method,crc,compressed,uncompressed,offset};if(isMain)main=entry;else files.push(entry);
+   const entry={name,nameBytes:nl,flags,method,crc,compressed,uncompressed,offset};if(isMain)main=entry;else files.push(entry);
   }
   seen++;at=next;
  }
@@ -139,13 +139,25 @@ export async function parseIPA(url,transport=fetch,options={}) {
  async function readEntry(entry,compressedLimit,outputLimit,limitCode){
   if(entry.flags&1)fail('ENCRYPTED_UNSUPPORTED');if(![0,8].includes(entry.method))fail('COMPRESSION_UNSUPPORTED');
   if(entry.compressed<1||entry.compressed>compressedLimit||entry.uncompressed>outputLimit)fail(limitCode);
-  const local=(await range(`bytes=${entry.offset}-${entry.offset+29}`,30)).a,lv=view(local);
+  // The local extra field can differ from the directory. Allow a small margin for
+  // common timestamp/ZIP64 fields, then fetch only missing payload bytes if needed.
+  const headerSize=30+entry.nameBytes,minimum=headerSize+entry.compressed;
+  if(entry.offset>cdOffset-minimum)fail('BAD_LOCAL_HEADER');
+  const size=Math.min(minimum+256,cdOffset-entry.offset);
+  const local=entry.offset>=tail.lo?tail.a.subarray(entry.offset-tail.lo,cdOffset-tail.lo)
+   :(await range(`bytes=${entry.offset}-${entry.offset+size-1}`,size)).a;
+  const lv=view(local);
   if(lv.getUint32(0,true)!==0x04034b50||lv.getUint16(8,true)!==entry.method||lv.getUint16(6,true)!==entry.flags)fail('BAD_LOCAL_HEADER');
-  const nameLen=lv.getUint16(26,true),extraLen=lv.getUint16(28,true);
-  const localName=(await range(`bytes=${entry.offset+30}-${entry.offset+29+nameLen}`,nameLen)).a;
-  if(text(localName)!==entry.name)fail('BAD_LOCAL_HEADER');
-  const dataStart=entry.offset+30+nameLen+extraLen;if(dataStart+entry.compressed>cdOffset)fail('BAD_LOCAL_HEADER');
-  const compressed=(await range(`bytes=${dataStart}-${dataStart+entry.compressed-1}`,entry.compressed)).a;
+  if(lv.getUint16(26,true)!==entry.nameBytes||text(local.subarray(30,headerSize))!==entry.name)fail('BAD_LOCAL_HEADER');
+  const start=headerSize+lv.getUint16(28,true),end=start+entry.compressed;
+  if(entry.offset+end>cdOffset)fail('BAD_LOCAL_HEADER');
+  let compressed=local.subarray(start,end);
+  if(end>local.length){
+   const missing=entry.compressed-compressed.length;
+   const rest=await range(`bytes=${entry.offset+end-missing}-${entry.offset+end-1}`,missing);
+   const joined=new Uint8Array(entry.compressed);
+   joined.set(compressed);joined.set(rest.a,compressed.length);compressed=joined;
+  }
   let blob;try{blob=entry.method===0?compressed:new Uint8Array(inflateRawSync(compressed,{maxOutputLength:outputLimit}));}catch{fail('DECOMPRESSION_FAILED');}
   if(blob.length!==entry.uncompressed)fail('ENTRY_SIZE_MISMATCH');if(crc32(blob)!==entry.crc)fail('CRC_MISMATCH');return blob;
  }

@@ -93,11 +93,21 @@ add('multiple-main-apps',make(multiple=True),'MULTIPLE_MAIN_APPS')
 add('missing-main-app',make(missing=True),'MAIN_PLIST_NOT_FOUND')
 bad=bytearray(make());central=bad.find(b'PK\x01\x02');struct.pack_into('<I',bad,central+16,0);add('bad-crc',bytes(bad),'CRC_MISMATCH')
 add('range-ignored',make(),'RANGE_UNSUPPORTED','ignore')
-add('file-changed',make(),'OBJECT_CHANGED','changed')
+add('file-changed',make(comment=b'x'*65535),'OBJECT_CHANGED','changed')
 add('truncated-range',make(),'TRUNCATED_RANGE','truncated')
 add('wrong-range',make(),'BAD_CONTENT_RANGE','wrong')
 add('unsupported-compression',make(compress=zipfile.ZIP_BZIP2),'COMPRESSION_UNSUPPORTED')
 add('icon-png',make(icon='png'))
+add('icon-png-large-directory',make(icon='png',large=True))
+# Only the local header has this long extra field. The central directory cannot predict its size.
+b=io.BytesIO()
+with zipfile.ZipFile(b,'w') as z:
+ entry=zipfile.ZipInfo('Payload/Fixture.app/Info.plist')
+ entry.extra=struct.pack('<HH',0xCAFE,512)+bytes(512)
+ z.writestr(entry,plistlib.dumps(info))
+ entry.extra=b''
+ z.comment=b'x'*65535
+add('long-local-extra',b.getvalue())
 add('icon-png-xml',make(fmt=plistlib.FMT_XML,icon='png'))
 add('icon-cgbi',make(icon='cgbi'))
 add('icon-car-stored',make(icon='car-stored'))

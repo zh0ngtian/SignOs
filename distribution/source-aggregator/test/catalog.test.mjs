@@ -144,9 +144,10 @@ test('Durable catalog publishes only parsed apps, preserves old versions on fail
     const changed = await waitFor(id, 'succeeded');
     const changedEntry = changed.entries.find(e => e.id === id);
     assert.equal(changedEntry.current.downloadURL, 'https://fixtures.example/changed.ipa');
-    assert.ok(changedEntry.current.inspection.requests.length > 1, 'a new URL still performs full metadata and icon parsing');
+    assert.equal(changedEntry.current.inspection.icon.sha256, iconHash);
+    assert.equal(changedEntry.current.inspection.requestCount, 1, 'the whole fixture fits in the tail');
     assert.equal(changedEntry.history.length, 1);
-    assert.ok(ipaRequests.every(r => r.method === 'GET' && r.range), 'new URL parsing uses Range GET, not the availability path');
+    assert.deepEqual(ipaRequests, [{ url: changedEntry.current.downloadURL, method: 'GET', range: 'bytes=-65557' }]);
     assert.equal((await call('/api/entries', 'POST', { revision: changed.revision, config: { kind: 'url', url: 'https://fixtures.example/App.ipa' }, metadata: { name: 'fake' } })).data.error.code, 'MANUAL_METADATA_DISABLED');
     const backup = (await call('/api/export')).data;
     assert.equal(JSON.stringify(backup).includes(token), false);
@@ -180,6 +181,7 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
   let conditional304s = 0;
   let activeProbes = 0;
   let maxConcurrentProbes = 0;
+  const slow = Promise.withResolvers();
   const mf = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: '/worker',
     modules: [
@@ -207,6 +209,7 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
           ] },
         ], { headers: { ETag: '"v1-etag"' } });
       }
+      if (url.pathname === '/slow.ipa') await slow.promise;
       if (request.method === 'HEAD') {
         activeProbes++;
         maxConcurrentProbes = Math.max(maxConcurrentProbes, activeProbes);
@@ -230,7 +233,7 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
   const waitAll = async (status) => {
     for (let i = 0; i < 120; i++) {
       const state = (await call('/api/catalog')).data;
-      if (state.entries.every(e => e.status === status)) return state;
+      if (state.entries.every((e, i) => e.status === (Array.isArray(status) ? status[i] : status))) return state;
       await new Promise(r => setTimeout(r, 40));
     }
     assert.fail(`entries did not all reach ${status}`);
@@ -263,5 +266,17 @@ test('Forced bulk sync preserves ETag 304 revalidation, coalesces shared repos, 
     assert.equal(githubRequests, 1, 'forced bulk sync coalesces both subscriptions for the shared GitHub repo into one request');
     assert.equal(conditional304s, 1, 'forced bulk sync preserves ETag so unchanged repos hit 304');
     assert.ok(maxConcurrentProbes >= 2, `expected concurrent URL HEAD probes, saw max ${maxConcurrentProbes}`);
-  } finally { await mf.dispose(); }
+
+    // Restore queues both new entries in a single alarm, independent of POST timing.
+    const entries = ['slow', 'fast'].map(name => ({
+      id: crypto.randomUUID(), config: { kind: 'url', url: `https://fixtures.example/${name}.ipa` },
+    }));
+    const { revision, settings } = (await call('/api/catalog')).data;
+    const restored = await call('/api/restore', 'POST', { revision, backup: { schemaVersion: 1, settings, entries } });
+    assert.equal(restored.status, 200);
+    const state = await waitAll(['parsing', 'ready']);
+    assert.equal((await call(`/api/entries/${entries[1].id}/confirm`, 'POST', { revision: state.revision })).status, 200);
+    slow.resolve();
+    await waitAll(['ready', 'succeeded']);
+  } finally { slow.resolve(); await mf.dispose(); }
 });

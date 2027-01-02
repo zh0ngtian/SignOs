@@ -38,6 +38,12 @@ for (const fixture of fixtures) {
       assert.deepEqual(result.metadata, fixture.expected);
       assert.equal(result.fullBytes, Buffer.from(fixture.base64, 'base64').length);
       assert.equal(result.downloadedBytes, result.requests.reduce((n, r) => n + r.bytes, 0));
+      if (fixture.id === 'icon-png') assert.equal(result.requestCount, 1, 'reuse entries already in the tail');
+      if (fixture.id === 'icon-png-large-directory') {
+        assert.equal(result.requestCount, 4, 'tail, directory, plist, icon');
+        assert.ok(result.downloadedBytes < result.fullBytes);
+      }
+      if (fixture.id === 'long-local-extra') assert.equal(result.requestCount, 4, 'only one supplemental read for a long extra field');
       assert.equal(result.zip64, fixture.id === 'zip64');
       if (fixture.id.startsWith('icon-')) {
         assert.equal(result.icon.width, 4);
@@ -52,6 +58,17 @@ for (const fixture of fixtures) {
     }
   });
 }
+
+test('Merged reads reject mismatched local names and payloads overlapping the directory', async () => {
+  const fixture = fixtures.find(f => f.id === 'max-zip-comment');
+  for (const offset of [26, 28, 30]) {
+    const bytes = Buffer.from(fixture.base64, 'base64');
+    if (offset === 28) bytes.writeUInt16LE(65535, offset); // Oversized local extra field.
+    else bytes[offset] ^= 1; // Filename length or first byte.
+    const transport = rangeTransport({ base64: bytes.toString('base64') });
+    await assert.rejects(parseIPA('https://fixtures.example/app.ipa', transport), { code: 'BAD_LOCAL_HEADER' });
+  }
+});
 
 test('URLs and attachment rules cannot target private hosts or accidentally match checksum files', () => {
   for (const url of ['http://example.com/a.ipa', 'https://127.0.0.1/a.ipa', 'https://[::1]/a', 'https://user:pass@example.com/a', 'https://example.local/a', 'https://example.com:8080/a']) assert.throws(() => publicURL(url));
