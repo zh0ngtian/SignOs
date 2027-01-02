@@ -54,7 +54,7 @@ struct SourceAppsDetailView: View {
 						
 						Spacer()
 						
-						WSOneViewGetButton(sourceURL: sourceURL, source: source, app: app)
+						WSOneViewGetButton(sourceURL: sourceURL, source: source, app: app, idleTitle: "Install", showsOpen: false)
 					}
 					.lineLimit(2)
 					.frame(maxWidth: .infinity, alignment: .leading)

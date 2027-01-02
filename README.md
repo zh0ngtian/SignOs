@@ -90,8 +90,9 @@ contributors for their work, this wouldn't exist without them.
 
 ### Signing Tools
 - App Cloner — run two accounts of the same app side by side
-- 软件源 → 右上角软件源设置 → 本机 Bundle ID → 选择应用：无需管理 Token，默认原始 ID，可保存或恢复原始值；只写入本机，不修改远端软件源。应用详情、签名页和全局标识符替换不再提供编辑入口；签名页只展示实际目标 ID。保存不会立即签名或安装，后续手动签名、首次导入和换证书重签沿用，已有签名包的版本更新保留实际 ID，原始身份继续关联软件源，克隆身份独立。
-- 软件源下载后的「签名并安装」会在签名页关闭后，把这次生成的实际目标包交给安装队列，不受全局「签名后安装」开关影响。原始下载包归入配置目标 ID 的本地包，避免多出一张待安装卡片；已经签名的不同 ID 及克隆仍各自保留，安装未确认时继续保护包和重试入口。
+- 在软件源列表、搜索结果或源内应用详情点「安装」或「签名并安装」，先确认签名方式和 Bundle ID。默认填入本机为该应用配置的 ID，未配置时填入原始 ID。可以直接确认，也可以选择可用的本地证书或 Apple 账号个人签名，输入未使用的 ID 另装一份。修改仅用于本次安装和重试，不改变默认配置。列表显示「打开」时，进入源内应用详情仍可点「安装」。
+- 已签名包的身份与本次选择一致时可直接安装，修改 ID 或更换签名方式时重新签名。相同 ID 仍需满足覆盖安装的身份兼容要求。「更新」沿用原包的实际 ID 和签名身份。没有可用签名方式或关闭自动签名时，新下载可选「仅下载」，之后再签名。
+- 要长期修改默认 Bundle ID，可在「应用 → 应用详情 → 签名身份 → Bundle ID」、签名页或「软件源设置 → 批量配置本机 Bundle ID」保存。配置只保存在本机，同一应用的不同版本和软件源共用。保存不会立即签名或安装，也不会合并其他副本。
 - Tweak Vault — save your favorite .deb and .dylib tweaks once, inject them in one tap
 - PPQ protection, Liquid Glass patching, appearance changes, minimum iOS version
 - Injection path and folder configuration

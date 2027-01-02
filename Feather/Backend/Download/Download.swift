@@ -19,6 +19,7 @@ final class Download: ObservableObject, Identifiable {
     nonisolated let onlyArchiving: Bool
     nonisolated let sourceProvenance: SourceAppProvenance?
     nonisolated let targetAppUUID: String?
+    nonisolated let installIdentifier: String?
     var signingChoice: SourceSigningChoice?
     nonisolated let importUUID: String
     nonisolated let checkpointID: UUID?
@@ -43,7 +44,7 @@ final class Download: ObservableObject, Identifiable {
 
     init(id: String, url: URL, onlyArchiving: Bool = false, sourceProvenance: SourceAppProvenance? = nil,
          targetAppUUID: String? = nil, signingChoice: SourceSigningChoice? = nil,
-         checkpointID: UUID? = nil, transferDirectory: URL? = nil) {
+         installIdentifier: String? = nil, checkpointID: UUID? = nil, transferDirectory: URL? = nil) {
         self.id = id
         self.url = url
         self.fileName = url.lastPathComponent.isEmpty ? "应用包" : url.lastPathComponent
@@ -51,6 +52,7 @@ final class Download: ObservableObject, Identifiable {
         self.sourceProvenance = sourceProvenance
         self.targetAppUUID = targetAppUUID
         self.signingChoice = signingChoice
+        self.installIdentifier = installIdentifier
         self.checkpointID = checkpointID
         self.transferDirectory = transferDirectory
         self.importUUID = checkpointID?.uuidString ?? UUID().uuidString

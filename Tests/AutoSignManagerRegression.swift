@@ -417,6 +417,43 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .downloadOnly)
         precondition(manager.queue.isEmpty)
 
+        // A source install is explicit even with automation off. A retry must keep both choices.
+        manager.isAutoSignEnabled = false
+        let copyID = "fixture.new.copy"
+        manager.enqueueImported(uuid: newApp.uuid!, signingChoice: .personal(chosenAccount), installIdentifier: copyID)
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(PersonalSigning.shared.lastAppIdentifier == copyID && manager.installErrors[copyID] != nil)
+        AppBundleIdentifierPreferences.shared.save("fixture.new.changed", for: newApp.identifier!)
+        PersonalSigning.shared.lastAppIdentifier = nil
+        manager.requestSignAndInstall(app: newApp)
+        try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
+        precondition(PersonalSigning.shared.lastAppIdentifier == copyID)
+        precondition(AppBundleIdentifierPreferences.shared.identifier(for: newApp.identifier!) == "fixture.new.changed")
+        manager.enqueueSourceInstall(app: newApp, identifier: "bad..id", choice: .localCertificate(certificate.uuid))
+        precondition(manager.queue.isEmpty)
+        let cached = signed("source-cached", identifier: "fixture.cached")
+        AppOperations.baselineCertificates[cached.uuid!] = certificate
+        manager.enqueueSourceInstall(app: cached, identifier: cached.identifier!, choice: .localCertificate(certificate.uuid))
+        precondition(manager.queue.first?.installOnly == true)
+        manager.cancelPending { $0.uuid == cached.uuid }
+        manager.enqueueSourceInstall(app: cached, identifier: copyID, choice: .localCertificate(certificate.uuid))
+        try await waitUntil { FR.completion != nil }
+        precondition(FR.lastOptions?.appIdentifier == copyID && FR.lastOptions?.originalIdentifier == cached.identifier)
+        precondition(FR.lastCertificate === certificate)
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+        precondition(manager.installErrors[copyID] != nil, "Missing new output must not install the original")
+        manager.enqueueSourceInstall(app: cached, identifier: copyID, choice: .localCertificate(certificate.uuid))
+        try await waitUntil { FR.completion != nil }
+        let copy = signed("explicit-source-copy", identifier: copyID)
+        SourceAccessManager.shared.signedResults[cached.uuid!] = copy.uuid
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { ArchiveHandler.waiting != nil }
+        precondition(ArchiveHandler.entered.last == copy.uuid && manager.installErrors[copyID] == nil)
+        ArchiveHandler.finish()
+        try await waitUntil { manager.currentJob == nil }
+        manager.isAutoSignEnabled = true
+
         // Direct IPA / URL import signing choice and local baseline reuse.
         let directNew = Imported(context: Storage.shared.context)
         directNew.uuid = "direct-new"; directNew.identifier = "fixture.direct.new"; directNew.name = "Direct New"
@@ -634,7 +671,7 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         precondition(manager.installErrors[unremembered.identifier!] != nil && manager.queue.isEmpty)
         manager.clearInstallError(for: unremembered.identifier)
 
-        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, source signing reads local settings and installs exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, direct import signing choice / baseline reuse, pinned update ID, account, certificate, cache and exact output, and retry signing choice preservation")
+        print("AutoSignManagerRegression passed: direct/serial/deduplicated installs, explicit source ID, signing choice, retry, cache reuse and exact output, original defaults, invalid/missing/wrong output protection, disabled-source suppression, merged input grouping, independent signed identities/clones, direct import signing choice / baseline reuse, pinned update ID, account, certificate, cache and exact output, and retry signing choice preservation")
         fflush(stdout)
     }
 }

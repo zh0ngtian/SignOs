@@ -165,6 +165,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 					targetAppUUID: _download?.targetAppUUID,
 					force: _download?.targetAppUUID != nil,
 					signingChoice: _download?.signingChoice,
+					installIdentifier: _download?.installIdentifier,
 					allowSigningChoicePrompt: isDirectImport
 				)
 			}

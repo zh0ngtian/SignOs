@@ -173,12 +173,32 @@ final class AutoSignManager: ObservableObject {
 			return
 		}
 		guard AppOperations.isAllowed(app) else { return }
-		if let remembered = SigningChoiceMemory.load(for: uuid) {
-			enqueueImported(uuid: uuid, force: true, signingChoice: remembered)
+		if let remembered = SigningChoiceMemory.pending(for: uuid) {
+			enqueueImported(uuid: uuid, force: true, signingChoice: remembered.choice,
+			                installIdentifier: remembered.identifier)
 			return
 		}
 		enqueueImported(uuid: uuid, force: true, allowSigningChoicePrompt: true)
 	}
+
+    /// Explicit source installs keep the confirmed identity separate from update and app defaults.
+    func enqueueSourceInstall(app: any AppInfoPresentable, identifier: String, choice: SourceSigningChoice) {
+        guard let uuid = app.uuid, AppOperations.isAllowed(app), choice != .downloadOnly,
+              AppBundleIdentifierPreferences.validationError(for: identifier) == nil else { return }
+        if let signed = app as? Signed, let identity = UpdateSigningIdentity(signed),
+           identity.identifier == identifier, identity.choice == choice,
+           identity.canInstall(signed, over: signed) {
+            enqueueInstall(app: signed)
+            return
+        }
+        var options = AppOperations.signingOptions(for: app)
+        options.appIdentifier = identifier
+        options.signingOption = .default
+        if !app.isSigned { SigningChoiceMemory.save(choice, for: uuid, identifier: identifier) }
+        enqueue(job: Job(appUUID: uuid, reason: .autoSign, appIdentifier: identifier,
+                         appName: options.appName ?? app.name, options: options, interactive: true,
+                         signingChoice: choice))
+    }
 
 	/// Clones an app: same app, new identity, parallel install.
 	func cloneApp(app: AppInfoPresentable) {
@@ -226,13 +246,18 @@ final class AutoSignManager: ObservableObject {
 	/// every import: duplicates and already signed apps are filtered.
 	func enqueueImported(uuid: String, targetAppUUID: String? = nil, force: Bool = false,
 	                     signingChoice: SourceSigningChoice? = nil,
+	                     installIdentifier: String? = nil,
 	                     allowSigningChoicePrompt: Bool = false) {
-		guard signingChoice != .downloadOnly, force || isAutoSignEnabled else { return }
+		guard signingChoice != .downloadOnly, installIdentifier != nil || force || isAutoSignEnabled else { return }
 
 		let request: NSFetchRequest<Imported> = Imported.fetchRequest()
 		request.predicate = NSPredicate(format: "uuid == %@", uuid)
 		guard let app = (try? Storage.shared.context.fetch(request))?.first else { return }
 
+        if let installIdentifier, targetAppUUID == nil, let signingChoice {
+            enqueueSourceInstall(app: app, identifier: installIdentifier, choice: signingChoice)
+            return
+        }
         let baseline: (any AppInfoPresentable)?
         if let targetAppUUID {
             guard let target = _resolveApp(uuid: targetAppUUID) else {
@@ -483,10 +508,13 @@ final class AutoSignManager: ObservableObject {
 		guard let identifier = options.appIdentifier ?? job.appIdentifier ?? app.identifier else { return }
 
         let newest: Signed
-        if let update = job.update {
+        if job.update != nil || job.signingChoice != nil {
             guard let output = SourceAccessManager.shared.signedResults[job.appUUID], output != previousOutput,
-                  let signed = _resolveApp(uuid: output) as? Signed,
-                  UpdateSigningIdentity(signed) == update.identity else {
+                  let signed = _resolveApp(uuid: output) as? Signed, signed.identifier == identifier else {
+                stopUpdate(for: identifier, name: job.appName, message: "未找到与本次 Bundle ID 匹配的签名结果，已停止安装。")
+                return
+            }
+            if let update = job.update, UpdateSigningIdentity(signed) != update.identity {
                 stopUpdate(for: identifier, name: job.appName, message: "无法确认本次签名结果与原应用身份一致，已停止安装。")
                 return
             }

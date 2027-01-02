@@ -14,6 +14,7 @@ final class DownloadManager: NSObject, ObservableObject {
         let provenance: SourceAppProvenance?
         let targetAppUUID: String?
         let signingChoice: SourceSigningChoice?
+        let installIdentifier: String?
     }
     private let store: DownloadTransferStore?
     private let transport = HTTPRangeTransfer(authorizationProvider: { CloudSourceAuth.authorizationHeader(for: $0, kind: .download) })
@@ -62,7 +63,7 @@ final class DownloadManager: NSObject, ObservableObject {
     private func makeDownload(_ record: DownloadCheckpoint, context: Context) -> Download {
         Download(id: context.id, url: record.url, sourceProvenance: context.provenance,
                  targetAppUUID: context.targetAppUUID, signingChoice: context.signingChoice,
-                 checkpointID: record.id, transferDirectory: store?.directory(record.id))
+                 installIdentifier: context.installIdentifier, checkpointID: record.id, transferDirectory: store?.directory(record.id))
     }
 
     private func makeEngine(_ record: DownloadCheckpoint, store: DownloadTransferStore) -> SegmentedDownloadEngine {
@@ -70,16 +71,19 @@ final class DownloadManager: NSObject, ObservableObject {
     }
 
     func startDownload(from url: URL, id: String = UUID().uuidString, sourceProvenance: SourceAppProvenance? = nil,
-                       targetAppUUID: String? = nil, signingChoice: SourceSigningChoice? = nil) -> Download {
+                       targetAppUUID: String? = nil, signingChoice: SourceSigningChoice? = nil,
+                       installIdentifier: String? = nil) -> Download {
         if let existing = downloads.first(where: {
             $0.url == url && ($0.sourceProvenance != nil) == (sourceProvenance != nil)
                 && $0.sourceProvenance?.sourceVersionID == sourceProvenance?.sourceVersionID && $0.targetAppUUID == targetAppUUID
+                && $0.installIdentifier == installIdentifier
         }) {
             if existing.canContinue, let signingChoice, existing.signingChoice != signingChoice {
                 existing.signingChoice = signingChoice
                 if let checkpointID = existing.checkpointID, let engine = engines[checkpointID] {
                     let updated = Context(id: existing.id, provenance: existing.sourceProvenance,
-                                          targetAppUUID: existing.targetAppUUID, signingChoice: signingChoice)
+                                          targetAppUUID: existing.targetAppUUID, signingChoice: signingChoice,
+                                          installIdentifier: existing.installIdentifier)
                     if let data = try? JSONEncoder().encode(updated) {
                         Task { try? await engine.updateContext(data) }
                     }
@@ -88,7 +92,7 @@ final class DownloadManager: NSObject, ObservableObject {
             resumeDownload(existing)
             return existing
         }
-        let context = Context(id: id, provenance: sourceProvenance, targetAppUUID: targetAppUUID, signingChoice: signingChoice)
+        let context = Context(id: id, provenance: sourceProvenance, targetAppUUID: targetAppUUID, signingChoice: signingChoice, installIdentifier: installIdentifier)
         do {
             guard let store else { throw DownloadTransferFailure.interrupted("下载缓存不可用，暂时无法开始下载。") }
             let record = DownloadCheckpoint(id: UUID(), url: url, context: try JSONEncoder().encode(context), fileName: url.lastPathComponent)
@@ -103,7 +107,7 @@ final class DownloadManager: NSObject, ObservableObject {
             AppLogger(category: "下载").error("无法创建下载：\(error.localizedDescription)")
             AppOperations.showError("无法保存下载记录，请检查剩余空间。")
             let failed = Download(id: id, url: url, sourceProvenance: sourceProvenance,
-                                  targetAppUUID: targetAppUUID, signingChoice: signingChoice)
+                                  targetAppUUID: targetAppUUID, signingChoice: signingChoice, installIdentifier: installIdentifier)
             failed.state = .failed
             return failed
         }

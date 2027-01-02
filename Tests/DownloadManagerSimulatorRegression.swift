@@ -80,6 +80,10 @@ struct DownloadManagerSimulatorRegression {
             let download = manager.startDownload(from: base.appendingPathComponent("restart.ipa"), id: "restart",
                 sourceProvenance: SourceAppProvenance(), targetAppUUID: "custom-baseline", signingChoice: signingChoice)
             try await wait("bytes before forced termination") { download.bytesDownloaded > 262144 }
+            let copy = manager.startDownload(from: download.url, id: "copy", sourceProvenance: SourceAppProvenance(),
+                                             signingChoice: signingChoice, installIdentifier: "fixture.copy")
+            manager.pauseDownload(copy)
+            try await wait("copy paused") { copy.state == .paused }
             print("READY_TO_TERMINATE")
             fflush(nil)
             while true {
@@ -97,6 +101,9 @@ struct DownloadManagerSimulatorRegression {
             let after = try JSONSerialization.jsonObject(with: await get("/stats", base: base)) as! [String: Any]
             precondition((before["requests"] as! [[String: Any]]).count == (after["requests"] as! [[String: Any]]).count,
                          "Restoring the app automatically resumed a download")
+            guard let copy = manager.getDownload(by: "copy") else { preconditionFailure("Missing copy") }
+            precondition(copy.installIdentifier == "fixture.copy" && copy.signingChoice == signingChoice)
+            manager.cancelDownload(copy)
             manager.resumeDownload(restored)
             try await wait("resumed import") { FR.receipts["restart"] != nil }
             precondition(FR.receipts["restart"]!.bytes == size && FR.receipts["restart"]!.sha256 == sha)

@@ -32,6 +32,7 @@ struct OneViewTracker {
 	let source: ASRepository?
 	let app: ASRepository.App
 	var startedAt: Date
+	let installTarget: String?
 
 	@MainActor
 	func phase(downloadManager: DownloadManager, autoSignManager: AutoSignManager, signed: [Signed], imported: [Imported]) -> OneViewPhase {
@@ -48,7 +49,10 @@ struct OneViewTracker {
 			.max { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
 		return .resolve(
 			downloading: downloadManager.getDownload(by: app.currentUniqueId) != nil,
-			queued: queueJobs.contains { $0.appIdentifier == targetIdentifier } || SourceAccessManager.shared.hasActiveApplication(identifier ?? "") || SourceAccessManager.shared.hasActiveApplication(targetIdentifier ?? ""),
+			queued: queueJobs.contains { $0.appIdentifier == targetIdentifier || (installTarget != nil && $0.appIdentifier == installTarget) }
+                || SourceAccessManager.shared.hasActiveApplication(identifier ?? "")
+                || SourceAccessManager.shared.hasActiveApplication(targetIdentifier ?? "")
+                || installTarget.map { SourceAccessManager.shared.hasActiveApplication($0) } == true,
 			signed: newestSigned != nil,
 			installed: newestSigned?.uuid.map { autoSignManager.confirmedInstallUUIDs.contains($0) } ?? false,
 			imported: newestImported != nil
@@ -56,55 +60,172 @@ struct OneViewTracker {
 	}
 }
 
-private struct SourceGetButton<Label: View>: View {
-    let url: URL?
-    let id: String
+private struct SourceInstallButton<Label: View>: View {
+    let app: ASRepository.App
     let provenance: SourceAppProvenance?
-    let onStart: () -> Void
+    let cached: (any AppInfoPresentable)?
+    let isUpdate: Bool
+    let onStart: (String?) -> Void
     @ViewBuilder let label: () -> Label
 
-    @State private var choices: [SourceSigningChoice] = []
-    @State private var choosing = false
+    @State private var confirming = false
 
     var body: some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            let available = AppOperations.sourceSigningChoices(for: provenance) ?? []
-            if available.count > 1 {
-                choices = available
-                choosing = true
+            if isUpdate, let url = app.currentDownloadUrl {
+                if AppOperations.obtain(url: url, id: app.currentUniqueId, provenance: provenance, signingChoice: nil) {
+                    onStart(nil)
+                }
             } else {
-                obtain(using: available.first)
+                confirming = true
             }
         } label: {
             label()
         }
-        .disabled(url == nil)
-        .confirmationDialog("选择签名方式", isPresented: $choosing, titleVisibility: .visible) {
-            ForEach(choices, id: \.self) { choice in
-                if choice != .downloadOnly {
-                    Button(AppOperations.signingChoiceTitle(choice)) { obtain(using: choice) }
+        .disabled(cached == nil && app.currentDownloadUrl == nil)
+        .sheet(isPresented: $confirming) {
+            SourceInstallConfirmation(app: app, cached: cached) { identifier, choice in
+                let signer = AutoSignManager.shared
+                if let cached {
+                    if let choice {
+                        signer.enqueueSourceInstall(app: cached, identifier: identifier, choice: choice)
+                    } else if let signed = cached as? Signed, signed.identifier == identifier {
+                        signer.enqueueInstall(app: signed)
+                    }
+                } else if let url = app.currentDownloadUrl {
+                    _ = DownloadManager.shared.startDownload(
+                        from: url, id: app.currentUniqueId, sourceProvenance: provenance,
+                        signingChoice: choice, installIdentifier: choice == .downloadOnly ? nil : identifier
+                    )
                 }
+                onStart(identifier)
             }
-            Button(.localized("Cancel"), role: .cancel) {}
         }
     }
+}
 
-    private func obtain(using choice: SourceSigningChoice?) {
-        guard let url, AppOperations.obtain(url: url, id: id, provenance: provenance, signingChoice: choice) else { return }
-        onStart()
+private struct SourceInstallConfirmation: View {
+    @Environment(\.dismiss) private var dismiss
+    let app: ASRepository.App
+    let cached: (any AppInfoPresentable)?
+    let confirm: (String, SourceSigningChoice?) -> Void
+    let choices: [SourceSigningChoice]
+    let offerSignedPackage: Bool
+    @State private var identifier: String
+    @State private var choice: SourceSigningChoice?
+
+    init(app: ASRepository.App, cached: (any AppInfoPresentable)?, confirm: @escaping (String, SourceSigningChoice?) -> Void) {
+        self.app = app
+        self.cached = cached
+        self.confirm = confirm
+        let bundle = app.id ?? cached?.identifier ?? ""
+        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
+        let signed = cached as? Signed
+        let previous = (signed ?? AppOperations.installed(for: target)).flatMap { UpdateSigningIdentity($0)?.choice }
+        let pending = SigningChoiceMemory.pending(for: cached?.uuid)
+        let methods = AppOperations.sourceInstallChoices(bundle: bundle, target: target, app: cached)
+        let preferred = pending?.choice ?? previous ?? methods.first {
+            if case .localCertificate = $0 { return true }
+            return false
+        }
+        let canReuse = signed != nil && !methods.contains { $0 == previous }
+        offerSignedPackage = canReuse
+        let allowDownload = cached == nil && (methods.isEmpty || !AutoSignManager.shared.isAutoSignEnabled)
+        choices = allowDownload ? methods + [.downloadOnly] : methods
+        _identifier = State(initialValue: pending?.identifier ?? target)
+        _choice = State(initialValue: canReuse ? nil : choices.first { $0 == preferred } ?? choices.first)
+    }
+
+    private var target: String { identifier.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var issue: String? {
+        if choice == .downloadOnly { return nil }
+        if let error = AppBundleIdentifierPreferences.validationError(for: target) { return error }
+        if choice == nil && offerSignedPackage && target != cached?.identifier && !choices.isEmpty {
+            return "修改 Bundle ID 后需要重新签名，请选择签名方式。"
+        }
+        if choice == nil && (!offerSignedPackage || target != cached?.identifier) {
+            return "请先导入有效证书，或登录 Apple 账号并完成设备配对。"
+        }
+        if case .personal = choice, !AppOperations.supportsPersonalIdentifier(target) {
+            return "此 Bundle ID 不支持个人签名，请更换签名方式或修改 Bundle ID。"
+        }
+        return nil
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("签名方式") {
+                    if offerSignedPackage {
+                        method("使用已签名包", nil)
+                    }
+                    ForEach(choices, id: \.self) { item in
+                        method(AppOperations.signingChoiceTitle(item), item)
+                    }
+                    if choices == [.downloadOnly] {
+                        Text("暂无可用签名方式。下载后可导入证书，或登录 Apple 账号并完成设备配对。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    TextField("com.example.app", text: $identifier, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.asciiCapable)
+                        .disabled(choice == .downloadOnly)
+                        .accessibilityIdentifier("source.install.identifier")
+                } header: {
+                    Text("Bundle ID")
+                } footer: {
+                    if let issue {
+                        Text(issue).foregroundStyle(.orange)
+                    } else if choice != .downloadOnly {
+                        Text("使用新的 Bundle ID 可另装一份。修改仅对本次安装生效。")
+                    }
+                }
+            }
+            .navigationTitle(app.currentName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(choice == .downloadOnly ? "下载" : "安装") {
+                        dismiss()
+                        confirm(target, choice)
+                    }
+                    .disabled(issue != nil)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func method(_ title: String, _ item: SourceSigningChoice?) -> some View {
+        Button { choice = item } label: {
+            HStack {
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if choice == item { Image(systemName: "checkmark") }
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityAddTraits(choice == item ? .isSelected : [])
     }
 }
 
 // MARK: - Inline Get button (lists & carousels)
 struct WSOneViewGetButton: View {
 	let idleTitle: String
+	let showsOpen: Bool
 	let sourceURL: URL?
 	let source: ASRepository?
 	let app: ASRepository.App
 
-	init(sourceURL: URL?, source: ASRepository?, app: ASRepository.App, idleTitle: String = "Get") {
+	init(sourceURL: URL?, source: ASRepository?, app: ASRepository.App, idleTitle: String = "Get", showsOpen: Bool = true) {
 		self.idleTitle = idleTitle
+		self.showsOpen = showsOpen
 		self.sourceURL = sourceURL
 		self.source = source
 		self.app = app
@@ -128,33 +249,33 @@ struct WSOneViewGetButton: View {
 	) private var _importedApps: FetchedResults<Imported>
 
 	@State private var _startedAt = Date()
-	@State private var _presentingInstall = false
-	@State private var _presentingSign = false
-	@State private var _pendingInstall: Signed?
-	@State private var _needsSignChoices: [SourceSigningChoice] = []
-	@State private var _choosingNeedsSign = false
+	@State private var _installTarget: String?
 
 	var body: some View {
-		let tracker = OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt)
-		let phase = tracker.phase(
+		let tracker = OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt, installTarget: _installTarget)
+		let resolved = tracker.phase(
 			downloadManager: downloadManager,
 			autoSignManager: autoSignManager,
 			signed: Array(_signedApps),
 			imported: Array(_importedApps)
 		)
 
+		let phase: OneViewPhase = !showsOpen && resolved == .installed ? .ready : resolved
 		Group {
 			let phase: OneViewPhase = (phase == .idle && _tappedGet) ? .preparing : phase
 			switch phase {
-			case .idle:
-				SourceGetButton(url: app.currentDownloadUrl, id: app.currentUniqueId, provenance: _provenance(), onStart: {
-					_tappedGet = true
-					_startedAt = Date()
-				}) {
-					WSSearchCapsuleLabel(title: updateManager.hasUpdate(for: app, sourceURL: sourceURL) ? "Update" : idleTitle)
-						.frame(minHeight: 44)
-				}
-				.buttonStyle(.borderless)
+			case .idle, .needsSign, .ready:
+                let update = phase == .idle && updateManager.hasUpdate(for: app, sourceURL: sourceURL)
+                let cached: (any AppInfoPresentable)? = phase == .ready ? _newestSigned() : _newestImported()
+                SourceInstallButton(app: app, provenance: _provenance(), cached: cached, isUpdate: update) { target in
+                    _installTarget = target
+                    _startedAt = Date()
+                    _tappedGet = downloadManager.getDownload(by: app.currentUniqueId) != nil
+                } label: {
+                    WSSearchCapsuleLabel(title: update ? "Update" : phase == .idle ? idleTitle : phase.buttonTitle)
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
             case .downloading:
                 if let download = downloadManager.getDownload(by: app.currentUniqueId) {
                     DownloadCompactProgressView(download: download)
@@ -169,28 +290,6 @@ struct WSOneViewGetButton: View {
 						.lineLimit(1)
 				}
 				.frame(width: 56)
-			case .needsSign:
-				Button {
-					_handleNeedsSign()
-				} label: {
-					Text(.localized("Sign & Install"))
-						.lineLimit(0)
-						.font(.headline.bold())
-						.foregroundStyle(Color.accentColor)
-						.padding(.horizontal, 20)
-						.padding(.vertical, 6)
-						.background(Color(uiColor: .quaternarySystemFill))
-						.clipShape(Capsule())
-				}
-				.buttonStyle(.borderless)
-			case .ready:
-				Button {
-                    if let signed = _newestSigned() { autoSignManager.enqueueInstall(app: signed) }
-				} label: {
-					WSSearchCapsuleLabel(title: "Install")
-						.frame(minHeight: 44)
-				}
-				.buttonStyle(.borderless)
 			case .installed:
 				Button {
 					UIApplication.openApp(with: _newestSigned()?.identifier ?? app.id ?? "")
@@ -210,7 +309,7 @@ struct WSOneViewGetButton: View {
 		.animation(.easeInOut(duration: 0.3), value: phase)
 		.onChange(of: autoSignManager.installErrors) { _, errors in
             guard let original = app.id else { return }
-            let resolved = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+            let resolved = _installTarget.flatMap { errors[$0] } ?? errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
 			_installError = resolved
 			if resolved != nil { _tappedGet = false }
 		}
@@ -222,28 +321,7 @@ struct WSOneViewGetButton: View {
 		} message: {
 			Text(_installError ?? "")
 		}
-		.confirmationDialog("选择签名方式", isPresented: $_choosingNeedsSign, titleVisibility: .visible) {
-			ForEach(_needsSignChoices, id: \.self) { choice in
-				if choice != .downloadOnly {
-					Button(AppOperations.signingChoiceTitle(choice)) { _executeNeedsSign(using: choice) }
-				}
-			}
-			Button(.localized("Cancel"), role: .cancel) {}
-		}
         .disabled(phase != .installed && !SourcePolicy.isEnabled(url: sourceURL, identifier: source?.id))
-		.sheet(isPresented: $_presentingInstall) {
-			if let installed = _newestSigned() {
-				InstallPreviewView(app: installed)
-			}
-		}
-		.fullScreenCover(isPresented: $_presentingSign, onDismiss: {
-            if let signed = _pendingInstall { autoSignManager.enqueueInstall(app: signed) }
-            _pendingInstall = nil
-        }) {
-			if let imported = _newestImported() {
-				SigningView(app: imported, purpose: .sourceInstall) { _pendingInstall = $0 }
-			}
-		}
 		.onAppear {
 			_startedAt = Date()
 		}
@@ -263,6 +341,7 @@ struct WSOneViewGetButton: View {
 		guard let original = app.id else { return }
 		autoSignManager.clearInstallError(for: AppBundleIdentifierPreferences.shared.identifier(for: original))
 		autoSignManager.clearInstallError(for: original)
+        autoSignManager.clearInstallError(for: _installTarget)
 	}
 
 	private func _provenance() -> SourceAppProvenance? {
@@ -281,43 +360,6 @@ struct WSOneViewGetButton: View {
 		_importedApps
 			.filter { $0.identifier == app.id && AppOperations.matchesSourcePackage($0, provenance: _provenance()) && (_provenance() != nil || ($0.date ?? .distantPast) >= _startedAt || $0.version == app.currentVersion) }
 			.max { ($0.date ?? .distantPast) < ($1.date ?? .distantPast) }
-	}
-
-	private func _handleNeedsSign() {
-		guard let imported = _newestImported(), let uuid = imported.uuid else { return }
-		if autoSignManager.rememberedSigningChoice(for: uuid) != nil {
-			autoSignManager.requestSignAndInstall(app: imported)
-			return
-		}
-		let available = AppOperations.directImportSigningChoices(for: imported, respectAutoSign: false) ?? []
-		if available.count > 1 {
-			_needsSignChoices = available
-			_choosingNeedsSign = true
-		} else if let single = available.first {
-			_executeNeedsSign(using: single)
-		} else {
-			_presentingSign = true
-		}
-	}
-
-	private func _executeNeedsSign(using choice: SourceSigningChoice) {
-		guard let imported = _newestImported(), let uuid = imported.uuid else { return }
-		switch choice {
-		case .personal:
-			autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
-		case .localCertificate:
-			if autoSignManager.isAutoSignEnabled {
-				autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
-			} else {
-				_presentingSign = true
-			}
-		case .downloadOnly:
-			if autoSignManager.isAutoSignEnabled {
-				autoSignManager.requestSignAndInstall(app: imported)
-			} else {
-				_presentingSign = true
-			}
-		}
 	}
 }
 
@@ -345,17 +387,12 @@ struct OneViewInstallView: View {
 	) private var _importedApps: FetchedResults<Imported>
 
 	@State private var _startedAt = Date()
-	@State private var _presentingInstall = false
-	@State private var _signingApp: Imported?
-	@State private var _pendingInstall: Signed?
 	@State private var _tappedGet = false
 	@State private var _installError: String?
-	@State private var _pendingNeedsSignImport: Imported?
-	@State private var _needsSignChoices: [SourceSigningChoice] = []
-	@State private var _choosingNeedsSign = false
+	@State private var _installTarget: String?
 
 	private var tracker: OneViewTracker {
-		OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt)
+		OneViewTracker(sourceURL: sourceURL, source: source, app: app, startedAt: _startedAt, installTarget: _installTarget)
 	}
 
 	private var _download: Download? {
@@ -449,7 +486,7 @@ struct OneViewInstallView: View {
 			}
 			.onChange(of: autoSignManager.installErrors) { _, errors in
                 guard let original = app.id else { return }
-                let resolved = errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
+                let resolved = _installTarget.flatMap { errors[$0] } ?? errors[AppBundleIdentifierPreferences.shared.identifier(for: original)] ?? errors[original]
 				_installError = resolved
 				if resolved != nil { _tappedGet = false }
 			}
@@ -460,25 +497,6 @@ struct OneViewInstallView: View {
 				Button(.localized("OK"), role: .cancel) { _dismissInstallError() }
 			} message: {
 				Text(_installError ?? "")
-			}
-			.confirmationDialog("选择签名方式", isPresented: $_choosingNeedsSign, titleVisibility: .visible) {
-				ForEach(_needsSignChoices, id: \.self) { choice in
-					if choice != .downloadOnly {
-						Button(AppOperations.signingChoiceTitle(choice)) { _executeNeedsSign(using: choice) }
-					}
-				}
-				Button(.localized("Cancel"), role: .cancel) { _pendingNeedsSignImport = nil }
-			}
-			.sheet(isPresented: $_presentingInstall) {
-				if let installed = _newestInstalled {
-					InstallPreviewView(app: installed)
-				}
-			}
-			.fullScreenCover(item: $_signingApp, onDismiss: {
-                if let signed = _pendingInstall { autoSignManager.enqueueInstall(app: signed) }
-                _pendingInstall = nil
-            }) { imported in
-				SigningView(app: imported, purpose: .sourceInstall) { _pendingInstall = $0 }
 			}
 			.onAppear { _startedAt = Date() }
             .onChange(of: downloadManager.downloads.map(\.id)) {
@@ -502,30 +520,17 @@ extension OneViewInstallView {
 
 		VStack(spacing: 14) {
 			switch phase {
-			case .idle, .needsSign:
-				let label = _prominentButton(
-					title: phase == .needsSign ? "Sign & Install" :
-						(updateManager.hasUpdate(for: app, sourceURL: sourceURL) ? "Update" : "Get"),
-					systemImage: "arrow.down.circle.fill",
-					color: .accentColor
-				)
-				Group {
-					if phase == .needsSign, let imported = _newestImported {
-						Button { _dismissAndPresentSign(imported) } label: { label }
-					} else {
-						SourceGetButton(url: app.currentDownloadUrl, id: app.currentUniqueId, provenance: _provenance(), onStart: {
-							_tappedGet = true
-							_startedAt = Date()
-						}) { label }
-					}
-				}
-				.buttonStyle(.plain)
-
-				Text(phase == .needsSign
-					? "已下载。可在「设置 → 自动签名与续签」中开启自动签名实现一键安装。"
-					: "将自动下载、签名并准备安装。")
-					.font(.caption)
-					.foregroundStyle(.secondary)
+			case .idle, .needsSign, .ready:
+                let update = phase == .idle && updateManager.hasUpdate(for: app, sourceURL: sourceURL)
+                let cached: (any AppInfoPresentable)? = phase == .ready ? _newestInstalled : _newestImported
+                SourceInstallButton(app: app, provenance: _provenance(), cached: cached, isUpdate: update) { target in
+                    _installTarget = target
+                    _startedAt = Date()
+                    _tappedGet = _download != nil
+                } label: {
+                    _prominentButton(title: update ? "Update" : phase.buttonTitle, systemImage: "arrow.down.circle.fill", color: .accentColor)
+                }
+                .buttonStyle(.plain)
 
             case .downloading:
                 if let download = _download {
@@ -546,17 +551,6 @@ extension OneViewInstallView {
 					}
 					Spacer()
 				}
-
-			case .ready:
-				Button {
-                    if let signed = _newestInstalled { autoSignManager.enqueueInstall(app: signed) }
-				} label: {
-					_prominentButton(title: "立即安装", systemImage: "square.and.arrow.down.fill", color: .accentColor)
-				}
-				.buttonStyle(.plain)
-				Text("已签名就绪，轻点即可安装。")
-					.font(.caption)
-					.foregroundStyle(.secondary)
 
 			case .installed:
 				Button {
@@ -599,53 +593,11 @@ extension OneViewInstallView {
 		guard let original = app.id else { return }
 		autoSignManager.clearInstallError(for: AppBundleIdentifierPreferences.shared.identifier(for: original))
 		autoSignManager.clearInstallError(for: original)
+        autoSignManager.clearInstallError(for: _installTarget)
 	}
 
 	private func _provenance() -> SourceAppProvenance? {
 		guard let source else { return nil }
 		return SourceAppProvenance(sourceURL: sourceURL, repository: source, app: app)
-	}
-
-	private func _dismissAndPresentSign(_ imported: Imported) {
-		guard let uuid = imported.uuid else {
-			_signingApp = imported
-			return
-		}
-		if autoSignManager.rememberedSigningChoice(for: uuid) != nil {
-			autoSignManager.requestSignAndInstall(app: imported)
-			return
-		}
-		let available = AppOperations.directImportSigningChoices(for: imported, respectAutoSign: false) ?? []
-		if available.count > 1 {
-			_pendingNeedsSignImport = imported
-			_needsSignChoices = available
-			_choosingNeedsSign = true
-		} else if let single = available.first {
-			_pendingNeedsSignImport = imported
-			_executeNeedsSign(using: single)
-		} else {
-			_signingApp = imported
-		}
-	}
-
-	private func _executeNeedsSign(using choice: SourceSigningChoice) {
-		guard let imported = _pendingNeedsSignImport ?? _newestImported, let uuid = imported.uuid else { return }
-		_pendingNeedsSignImport = nil
-		switch choice {
-		case .personal:
-			autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
-		case .localCertificate:
-			if autoSignManager.isAutoSignEnabled {
-				autoSignManager.enqueueImported(uuid: uuid, force: true, signingChoice: choice)
-			} else {
-				_signingApp = imported
-			}
-		case .downloadOnly:
-			if autoSignManager.isAutoSignEnabled {
-				autoSignManager.requestSignAndInstall(app: imported)
-			} else {
-				_signingApp = imported
-			}
-		}
 	}
 }

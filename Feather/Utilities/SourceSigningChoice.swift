@@ -17,15 +17,21 @@ enum SourceSigningChoice: Codable, Hashable, Sendable {
 }
 
 enum SigningChoiceMemory {
+    struct Pending: Codable {
+        let choice: SourceSigningChoice
+        let identifier: String?
+    }
+
     private static let keyPrefix = "SignOs.pendingSigningChoice."
 
     static func key(for appUUID: String) -> String {
         keyPrefix + appUUID
     }
 
-    static func save(_ choice: SourceSigningChoice?, for appUUID: String?, defaults: UserDefaults = .standard) {
+    static func save(_ choice: SourceSigningChoice?, for appUUID: String?, identifier: String? = nil, defaults: UserDefaults = .standard) {
         guard let appUUID, !appUUID.isEmpty else { return }
-        guard let choice, choice != .downloadOnly, let data = try? JSONEncoder().encode(choice) else {
+        guard let choice, choice != .downloadOnly,
+              let data = try? JSONEncoder().encode(Pending(choice: choice, identifier: identifier)) else {
             defaults.removeObject(forKey: key(for: appUUID))
             return
         }
@@ -33,13 +39,16 @@ enum SigningChoiceMemory {
     }
 
     static func load(for appUUID: String?, defaults: UserDefaults = .standard) -> SourceSigningChoice? {
-        guard let appUUID, !appUUID.isEmpty,
-              let data = defaults.data(forKey: key(for: appUUID)),
-              let choice = try? JSONDecoder().decode(SourceSigningChoice.self, from: data),
-              choice != .downloadOnly else {
-            return nil
-        }
-        return choice
+        pending(for: appUUID, defaults: defaults)?.choice
+    }
+
+    static func pending(for appUUID: String?, defaults: UserDefaults = .standard) -> Pending? {
+        guard let appUUID, !appUUID.isEmpty, let data = defaults.data(forKey: key(for: appUUID)) else { return nil }
+        let decoder = JSONDecoder()
+        if let pending = try? decoder.decode(Pending.self, from: data) { return pending }
+        // Older retries stored the method alone and follow the saved app preference.
+        guard let choice = try? decoder.decode(SourceSigningChoice.self, from: data), choice != .downloadOnly else { return nil }
+        return Pending(choice: choice, identifier: nil)
     }
 
     static func clear(for appUUID: String?, defaults: UserDefaults = .standard) {

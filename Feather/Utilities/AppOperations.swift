@@ -110,16 +110,17 @@ enum AppOperations {
         return certs.first { $0.isDefault } ?? certs.first
     }
 
+    private static func usableSourceCertificate(_ certificate: CertificatePair) -> Bool {
+        certificate.uuid != nil && isValid(certificate) &&
+            Storage.shared.getFile(.certificate, from: certificate) != nil &&
+            Storage.shared.getFile(.provision, from: certificate) != nil
+    }
+
     static func sourceCertificate(uuid: String? = nil) -> CertificatePair? {
-        func eligible(_ certificate: CertificatePair) -> Bool {
-            certificate.uuid != nil && isValid(certificate) &&
-                Storage.shared.getFile(.certificate, from: certificate) != nil &&
-                Storage.shared.getFile(.provision, from: certificate) != nil
-        }
         if let uuid {
-            return Storage.shared.getAllCertificates().first { $0.uuid == uuid && eligible($0) }
+            return Storage.shared.getAllCertificates().first { $0.uuid == uuid && usableSourceCertificate($0) }
         }
-        return preferredCertificate(where: eligible)
+        return preferredCertificate(where: usableSourceCertificate)
     }
 
     static func compatible(_ old: CertificatePair, _ new: CertificatePair, bundleIdentifier: String? = nil) -> Bool {
@@ -168,6 +169,20 @@ enum AppOperations {
         }
     }
 
+    static func supportsPersonalIdentifier(_ identifier: String) -> Bool {
+        !["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier].contains(identifier)
+    }
+
+    static func sourceInstallChoices(bundle: String, target: String, app: (any AppInfoPresentable)?) -> [SourceSigningChoice] {
+        var choices = availableSigningChoices(bundle: bundle, target: target, app: app).filter { $0 != .downloadOnly }
+        for certificate in Storage.shared.getAllCertificates() where usableSourceCertificate(certificate) {
+            if let uuid = certificate.uuid, !choices.contains(.localCertificate(uuid)) {
+                choices.append(.localCertificate(uuid))
+            }
+        }
+        return choices
+    }
+
     private static func availableSigningChoices(
         bundle: String,
         target: String,
@@ -175,8 +190,7 @@ enum AppOperations {
     ) -> [SourceSigningChoice] {
         var choices: [SourceSigningChoice] = []
         let personal = PersonalSigning.shared
-        let unsupported = ["com.signos.app", Bundle.main.bundleIdentifier, MuseumMuseAppGroupSigning.bundleIdentifier]
-        if personal.configured, !unsupported.contains(bundle), !unsupported.contains(target),
+        if personal.configured, supportsPersonalIdentifier(bundle), supportsPersonalIdentifier(target),
             OptionsManager.shared.options.appEntitlementsFile == nil, personal.hasAvailableDevicePairing,
             supportsPersonalSigning(app: app) {
             choices.append(.personal(.init(email: personal.selected, team: personal.team)))
@@ -193,7 +207,7 @@ enum AppOperations {
             if let name = sourceCertificate(uuid: uuid)?.nickname, !name.isEmpty {
                 return "本地证书签名（\(name)）"
             }
-            return "本地证书签名"
+            return "本地证书签名（\(uuid.prefix(8))）"
         case .downloadOnly:
             return "仅下载"
         }
