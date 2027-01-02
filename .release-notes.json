@@ -1,16 +1,17 @@
 {
   "schemaVersion": 1,
-  "batchId": "ed458de6-c585-41a3-9c9c-3276c278d675",
+  "batchId": "83aa1dae-f6e4-4b21-ac31-af639bf55949",
   "language": "zh-Hans",
-  "version": "1.1.51",
-  "buildNumber": "73",
+  "version": "1.1.52",
+  "buildNumber": "74",
   "tasks": [
     {
-      "id": "signos-renew-id-55b22e0",
-      "sha": "55b22e0c074fa854f0f8be3daf562e19cf914efc",
+      "id": "signos-subscriptions-571e33e-7588443",
+      "sha": "571e33e8ea1f5bb8baaec9a3b2703faaf94cc760",
       "changes": [
-        "修复修改或重置本机 Bundle ID 后，个人签名续签误报应用正在处理的问题。手动和自动续签都会沿用已安装应用的 Bundle ID。",
-        "修复证书自动续签和批量续签可能使用新配置的 Bundle ID 的问题，确保每个应用沿用原签名包的标识。"
+        "添加多个 IPA 订阅时，可一次提交全部选择，避免逐项提交期间因解析完成导致后续订阅添加失败。",
+        "新增订阅后最快 300 毫秒刷新解析状态，随后逐步延长查询间隔，减少等待确认的时间。",
+        "连接支持批量订阅的软件源时，只查询仍在处理的订阅，减少重复下载历史版本和任务记录，旧版软件源仍可使用。"
       ]
     }
   ]
