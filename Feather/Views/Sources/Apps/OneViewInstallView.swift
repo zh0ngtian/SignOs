@@ -119,21 +119,21 @@ private struct SourceInstallConfirmation: View {
         self.app = app
         self.cached = cached
         self.confirm = confirm
-        let bundle = app.id ?? cached?.identifier ?? ""
-        let target = AppBundleIdentifierPreferences.shared.identifier(for: bundle)
+        let target = AppOperations.sourceInstallIdentifier(for: cached, sourceIdentifier: app.id)
         let signed = cached as? Signed
-        let previous = (signed ?? AppOperations.installed(for: target)).flatMap { UpdateSigningIdentity($0)?.choice }
-        let pending = SigningChoiceMemory.pending(for: cached?.uuid)
-        let methods = AppOperations.sourceInstallChoices(bundle: bundle, target: target, app: cached)
-        let preferred = pending?.choice ?? previous ?? methods.first {
+        let cachedChoice = signed.flatMap { UpdateSigningIdentity($0)?.choice }
+        let previous = signed?.identifier == target ? cachedChoice :
+            AppOperations.installed(for: target).flatMap { UpdateSigningIdentity($0)?.choice }
+        let methods = AppOperations.sourceInstallChoices(bundle: app.id ?? target, target: target, app: cached)
+        let preferred = SigningChoiceMemory.load(for: cached?.uuid) ?? previous ?? methods.first {
             if case .localCertificate = $0 { return true }
             return false
         }
-        let canReuse = signed != nil && !methods.contains { $0 == previous }
-        offerSignedPackage = canReuse
+        offerSignedPackage = signed != nil && !methods.contains { $0 == cachedChoice }
+        let canReuse = offerSignedPackage && signed?.identifier == target
         let allowDownload = cached == nil && (methods.isEmpty || !AutoSignManager.shared.isAutoSignEnabled)
         choices = allowDownload ? methods + [.downloadOnly] : methods
-        _identifier = State(initialValue: pending?.identifier ?? target)
+        _identifier = State(initialValue: target)
         _choice = State(initialValue: canReuse ? nil : choices.first { $0 == preferred } ?? choices.first)
     }
 

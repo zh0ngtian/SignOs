@@ -34,6 +34,12 @@ extension AppOperations {
         app.originalIdentifier ?? app.identifier
     }
 
+    static func sourceInstallIdentifier(for cached: (any AppInfoPresentable)?, sourceIdentifier: String?) -> String {
+        // Legacy signed packages may only know the post-signing ID. Prefer the source in that case.
+        let original = cached?.isSigned == true ? cached?.originalIdentifier : cached?.identifier
+        return original ?? sourceIdentifier ?? cached?.identifier ?? ""
+    }
+
     static func signingOptions(for app: any AppInfoPresentable, base: Options? = nil,
                                updating baseline: (any AppInfoPresentable)? = nil) -> Options {
         var options = base ?? OptionsManager.shared.options

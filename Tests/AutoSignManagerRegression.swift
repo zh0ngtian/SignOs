@@ -299,6 +299,13 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         let customized = signed("customized-baseline", identifier: "fixture.personal")
         customized.originalIdentifier = imported.identifier
         precondition(AppOperations.signingOptions(for: customized).appIdentifier == "fixture.personal", "Manual re-signing keeps the original preference key")
+        // A new installation starts with the IPA identity, even after a custom signature or failed attempt.
+        let sourceID = imported.identifier!
+        precondition(AppOperations.sourceInstallIdentifier(for: nil, sourceIdentifier: sourceID) == sourceID)
+        precondition(AppOperations.sourceInstallIdentifier(for: customized, sourceIdentifier: "fixture.catalog") == sourceID)
+        precondition(AppOperations.sourceInstallIdentifier(for: imported, sourceIdentifier: "fixture.catalog") == sourceID)
+        precondition(AppOperations.sourceInstallIdentifier(for: signed("legacy-copy", identifier: "fixture.copy"),
+                                                            sourceIdentifier: sourceID) == sourceID)
         preferences.save(imported.identifier!, for: imported.identifier!)
         precondition(AppOperations.signingOptions(for: customized).appIdentifier == imported.identifier, "Reset applies even when the input is a custom signed package")
         manager.cancelPending { $0.uuid == imported.uuid }
@@ -424,6 +431,7 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
         precondition(PersonalSigning.shared.lastAppIdentifier == copyID && manager.installErrors[copyID] != nil)
         AppBundleIdentifierPreferences.shared.save("fixture.new.changed", for: newApp.identifier!)
+        precondition(AppOperations.sourceInstallIdentifier(for: newApp, sourceIdentifier: newApp.identifier) == newApp.identifier)
         PersonalSigning.shared.lastAppIdentifier = nil
         manager.requestSignAndInstall(app: newApp)
         try await waitUntil { manager.currentJob == nil && manager.queue.isEmpty }
