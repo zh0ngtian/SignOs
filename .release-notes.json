@@ -1,17 +1,16 @@
 {
   "schemaVersion": 1,
-  "batchId": "e5db3d7a-2b01-4e2e-9b1f-fa239137a00b",
+  "batchId": "ed458de6-c585-41a3-9c9c-3276c278d675",
   "language": "zh-Hans",
-  "version": "1.1.50",
-  "buildNumber": "72",
+  "version": "1.1.51",
+  "buildNumber": "73",
   "tasks": [
     {
-      "id": "signos-mac-pair-20270101-215655",
-      "sha": "a500a7c5b0c2b3bf2bdd6d2d362ad49d0d9a2a9f",
+      "id": "signos-renew-id-55b22e0",
+      "sha": "55b22e0c074fa854f0f8be3daf562e19cf914efc",
       "changes": [
-        "新增 Mac 命令行助手 signos-pair，通过 USB 将已信任的 iPhone 与 SignOs 主应用配对，配置免 VPN 直连时无需 iLoader 或手动传文件。",
-        "SignOs 会先核对设备身份并测试直连，通过后才将 Lockdown 配对保存到钥匙串。验证失败时保留原配对，并清理临时文件。",
-        "更新「如何生成 Lockdown 配对文件？」指南，分开说明 Mac 一键配对和 iLoader 手动导入步骤，支持选中并复制终端命令。"
+        "修复修改或重置本机 Bundle ID 后，个人签名续签误报应用正在处理的问题。手动和自动续签都会沿用已安装应用的 Bundle ID。",
+        "修复证书自动续签和批量续签可能使用新配置的 Bundle ID 的问题，确保每个应用沿用原签名包的标识。"
       ]
     }
   ]
