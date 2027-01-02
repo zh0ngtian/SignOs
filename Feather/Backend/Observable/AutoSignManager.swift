@@ -140,7 +140,7 @@ final class AutoSignManager: ObservableObject {
 	) {
 		guard force || isAutoSignEnabled else { return }
 		guard let uuid = app.uuid, AppOperations.isAllowed(app) else { return }
-		let options = options ?? AppOperations.signingOptions(for: app)
+		let options = options ?? AppOperations.signingOptions(for: app, updating: reason == .renewal ? app : nil)
 
 		let job = Job(
 			appUUID: uuid,

@@ -305,6 +305,14 @@ extension UIApplication { static func topViewController() -> UIViewController? {
         FR.completion!(nil); FR.completion = nil
         try await waitUntil { manager.currentJob == nil }
 
+        manager.enqueue(app: customized, reason: .renewal, certificate: CertificatePair(), force: true)
+        try await waitUntil { FR.completion != nil }
+        precondition(manager.currentJob?.appIdentifier == customized.identifier && FR.lastOptions?.appIdentifier == customized.identifier,
+                     "Renewal keeps the installed Bundle ID after resetting the signing preference")
+        manager.cancelPending { $0.uuid == customized.uuid }
+        FR.completion!(nil); FR.completion = nil
+        try await waitUntil { manager.currentJob == nil }
+
         // Follow the source manual-sign handoff with Auto-Sign and the global post-install option off.
         let sourceImport = Imported(context: Storage.shared.context)
         sourceImport.uuid = "source-input"; sourceImport.identifier = "fixture.source"; sourceImport.name = "Source App"

@@ -505,8 +505,7 @@ final class PersonalSigning: ObservableObject {
         }
         let access = SourceAccessManager.shared
         if let app {
-            guard !access.hasActiveApplication(id), AppOperations.isAllowed(app), requiresDirect(app.uuid),
-                AppOperations.signingOptions(for: app).appIdentifier == id
+            guard !access.hasActiveApplication(id), AppOperations.isAllowed(app), requiresDirect(app.uuid)
             else { throw PersonalFailure("应用正在处理，或来源、签名身份已变化") }
             access.beginUse(app)
         } else if id != Bundle.main.bundleIdentifier || !isPersonalCopy {

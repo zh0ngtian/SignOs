@@ -220,7 +220,7 @@ extension CertHealthView {
 		var queued = 0
 		var skipped: [String] = []
 		for app in apps {
-			let options = AppOperations.signingOptions(for: app, base: .defaultOptions)
+			let options = AppOperations.signingOptions(for: app, base: .defaultOptions, updating: app)
 			if let issue = AppOperations.signingError(for: app, certificate: best, targetIdentifier: options.appIdentifier) {
 				skipped.append("\(app.name ?? app.identifier ?? "应用")：\(issue)")
 				continue
